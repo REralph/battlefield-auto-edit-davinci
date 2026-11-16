@@ -84,7 +84,7 @@ class ReferenceCodesTests(UiTestCase):
         kinds = {c.kind for c in shown}
         self.assertLessEqual({"tab", "button"}, kinds)
         tab_chips = [c for c in shown if c.kind == "tab"]
-        self.assertEqual(len(tab_chips), 3, "one on each nav tab")
+        self.assertEqual(len(tab_chips), len(self.app.nav_buttons), "one on each nav tab")
         for chip in shown:
             self.assertGreater(chip.winfo_width(), 8)
             self.assertGreater(chip.winfo_height(), 8)
@@ -112,7 +112,7 @@ class ReferenceCodesTests(UiTestCase):
 
     # ---- never interferes with the layout ----
     def test_switching_the_codes_on_and_off_moves_and_resizes_nothing_on_any_page(self):
-        for page in ("WORKFLOW", "CALIBRATE", "SETTINGS"):
+        for page in ("WORKFLOW", "EDIT", "CALIBRATE", "SETTINGS"):
             self.app.show_page(page)
             self.pump(0.3)
             before = self.geometry_snapshot()
@@ -165,7 +165,7 @@ class ReferenceCodesTests(UiTestCase):
         from ui.main_window import COLORS
         self.switch_on()
         by_tab = {c._resolve_info_text().split("TAB: ")[1].split("\n")[0]: c for c in self.mapped_chips() if c.kind == "tab"}
-        self.assertEqual(set(by_tab), {"WORKFLOW", "CALIBRATE", "SETTINGS"})
+        self.assertEqual(set(by_tab), set(self.app.nav_buttons))
         self.assertEqual(by_tab["WORKFLOW"].cget("fg_color"), COLORS["accent"], "WORKFLOW is the selected tab")
         self.assertEqual(by_tab["CALIBRATE"].cget("fg_color"), COLORS["panel"], "an unselected tab shows the bar")
         self.app.show_page("CALIBRATE")

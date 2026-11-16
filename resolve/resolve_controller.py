@@ -477,6 +477,142 @@ def add_markers_from_detections(
     )
 
 
+class ResolveCutError(Exception):
+    """A cut timeline could not be built; the message says why in plain words."""
+
+
+@dataclass
+class CutTimelineResult:
+    """Outcome of create_cut_timeline(). `placed_frames` / `placed_clips` come from re-reading the NEW
+    timeline after it was built (never from what the build calls claimed), exactly like marker sending."""
+    timeline_name: str
+    expected_clips: int
+    expected_frames: int
+    placed_clips: Optional[int] = None
+    placed_frames: Optional[int] = None
+    verification_error: Optional[str] = None
+
+    @property
+    def verified(self) -> bool:
+        return (
+            self.verification_error is None and self.placed_clips == self.expected_clips
+            and self.placed_frames == self.expected_frames
+        )
+
+    @property
+    def frame_difference(self) -> Optional[int]:
+        """Placed minus planned frames (None if the timeline couldn't be re-read)."""
+        if self.placed_frames is None:
+            return None
+        return self.placed_frames - self.expected_frames
+
+    @property
+    def off_by_about_one_frame_per_clip(self) -> bool:
+        """All planned clips are there and the total is out by no more than one frame per clip -- the
+        signature of Resolve treating a clip's end frame as inclusive vs exclusive, invisible in the edit."""
+        difference = self.frame_difference
+        return (
+            difference is not None and self.placed_clips == self.expected_clips
+            and 0 < abs(difference) <= self.expected_clips
+        )
+
+
+def _same_file(first: str, second: str) -> bool:
+    try:
+        return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
+    except (TypeError, ValueError):
+        return False
+
+
+def find_source_media_item(project, timeline, source_path: str):
+    """The Media Pool item for the recording at `source_path`: first among the clips already on the
+    current timeline (the usual case), then anywhere in the Media Pool. None if it isn't in Resolve."""
+    try:
+        for track in range(1, int(timeline.GetTrackCount("video")) + 1):
+            for item in timeline.GetItemListInTrack("video", track) or []:
+                pool_item = item.GetMediaPoolItem()
+                if pool_item is not None and _same_file(pool_item.GetClipProperty("File Path") or "", source_path):
+                    return pool_item
+    except Exception:  # noqa: BLE001 - fall through to the Media Pool search
+        pass
+    media_pool = project.GetMediaPool()
+    pending = [media_pool.GetRootFolder()]
+    while pending:
+        folder = pending.pop()
+        for clip in folder.GetClipList() or []:
+            if _same_file(clip.GetClipProperty("File Path") or "", source_path):
+                return clip
+        pending.extend(folder.GetSubFolderList() or [])
+    return None
+
+
+def create_cut_timeline(
+    project, timeline, source_path: str, segments: List[Tuple[int, int]], name: str,
+) -> CutTimelineResult:
+    """Builds a NEW timeline from the kept stretches of the recording at `source_path`.
+
+    `segments` are inclusive (first_frame, last_frame) pairs of source-clip frames, in order. The user's
+    existing timeline is never touched -- the cut is a separate timeline beside it, so a bad cut costs
+    nothing. Picture and sound come along together. Afterwards the new timeline is re-read and the
+    result says how many clips/frames are really there.
+    """
+    if not segments:
+        raise ResolveCutError("There is nothing to keep -- every cut was switched off or the plan is empty.")
+    item = find_source_media_item(project, timeline, source_path)
+    if item is None:
+        raise ResolveCutError(
+            f"Could not find \"{os.path.basename(source_path)}\" in DaVinci Resolve. Add the recording to the "
+            "Media Pool (or to the timeline) first, then try again."
+        )
+
+    # Never ask for frames past the end of the clip Resolve actually holds.
+    segments = list(segments)
+    try:
+        available = int(float(item.GetClipProperty("Frames")))
+    except (TypeError, ValueError):
+        available = None
+    if available:
+        segments = [(a, min(b, available - 1)) for a, b in segments if a <= available - 1]
+        if not segments:
+            raise ResolveCutError("The planned cuts are outside the clip Resolve holds -- is it the same recording?")
+
+    clip_infos = [{"mediaPoolItem": item, "startFrame": int(a), "endFrame": int(b)} for a, b in segments]
+    expected_frames = sum(b - a + 1 for a, b in segments)
+    media_pool = project.GetMediaPool()
+
+    new_timeline, used_name = None, name
+    for attempt in range(1, 30):                       # a timeline with that name may exist already
+        try:
+            new_timeline = media_pool.CreateTimelineFromClips(used_name, clip_infos)
+        except Exception:  # noqa: BLE001 - older Resolve builds: use the two-step route below
+            new_timeline = None
+            break
+        if new_timeline is not None:
+            break
+        used_name = f"{name} ({attempt + 1})"
+    if new_timeline is None:
+        used_name = name
+        for attempt in range(1, 30):
+            new_timeline = media_pool.CreateEmptyTimeline(used_name)
+            if new_timeline is not None:
+                break
+            used_name = f"{name} ({attempt + 1})"
+        if new_timeline is None:
+            raise ResolveCutError("Resolve would not create a new timeline for the cut.")
+        project.SetCurrentTimeline(new_timeline)
+        if not media_pool.AppendToTimeline(clip_infos):
+            raise ResolveCutError("Resolve created the timeline but would not add the clips to it.")
+
+    result = CutTimelineResult(used_name, expected_clips=len(segments), expected_frames=expected_frames)
+    try:
+        placed = new_timeline.GetItemListInTrack("video", 1) or []
+        result.placed_clips = len(placed)
+        result.placed_frames = sum(int(clip.GetDuration()) for clip in placed)
+    except Exception as exc:  # noqa: BLE001 - "built but unverified" is a real, distinct state
+        result.verification_error = str(exc)
+    return result
+
+
 def apply_color_grade() -> None:
     """
     PLACEHOLDER -- not yet implemented.
@@ -503,29 +639,4 @@ def apply_color_grade() -> None:
     raise NotImplementedError(
         "apply_color_grade() is a placeholder. Implement it with your specific "
         "PowerGrade name or LUT path before calling it."
-    )
-
-
-def apply_auto_highlights(timeline, keep_ranges) -> None:
-    """
-    PLACEHOLDER -- not yet implemented.
-
-    Intended purpose: given the "keep ranges" computed by
-    data/highlights.compute_keep_ranges() (already implemented, see Phase 9),
-    actually trim the Resolve timeline down to just those ranges -- i.e.
-    perform the "remove boring sections" feature described in the spec.
-
-    This is deliberately left unimplemented in v1: the spec explicitly says
-    not to build automatic footage removal reliably until it's been proven
-    out, since a bad cut here destroys editorial context (unlike a wrong
-    marker, which costs nothing to ignore). A safe future implementation
-    would build a *new* timeline from the keep ranges (via
-    project.GetMediaPool().AppendToTimeline() with in/out points) rather
-    than deleting from the user's existing timeline in place, so the
-    original edit is never at risk.
-    """
-    raise NotImplementedError(
-        "apply_auto_highlights() is a placeholder. See compute_keep_ranges() "
-        "in data/highlights.py for the (implemented) range calculation this "
-        "would consume."
     )

@@ -159,3 +159,33 @@ def display_available() -> bool:
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+# ----------------------------------------------------------------------
+# Synthetic first-person camera footage (for the EDIT page / seam tests)
+# ----------------------------------------------------------------------
+def write_motion_clip(
+    path: str, seconds: float, pan, fps: float = 30.0, size=(192, 108), dark=(), seed: int = 3,
+) -> str:
+    """A clip of a textured 'world' seen through a camera that moves horizontally.
+
+    `pan(t)` is the camera's horizontal speed in pixels per frame at time t (seconds): NEGATIVE = the
+    camera turns left (the world slides right across the picture), POSITIVE = turns right, 0 = steady.
+    `dark` is a list of (start, end) second ranges rendered almost black (a fade / death screen).
+    A fixed HUD-like bar is drawn on top, as in the game, and does not move with the world.
+    """
+    width, height = size
+    rng = np.random.default_rng(seed)
+    world = cv2.GaussianBlur(rng.integers(0, 255, (height, width * 6, 3), dtype=np.uint8), (0, 0), 1.6)
+    frames = []
+    x = 0.0
+    for index in range(int(seconds * fps)):
+        t = index / fps
+        x += pan(t)
+        columns = (np.arange(width) + int(round(x))) % world.shape[1]
+        frame = world[:, columns].copy()
+        if any(a <= t < b for a, b in dark):
+            frame = (frame * 0.02).astype(np.uint8)
+        cv2.rectangle(frame, (4, height - 14), (40, height - 4), (255, 255, 255), -1)   # static HUD element
+        frames.append(frame)
+    return write_clip(path, frames, fps)
