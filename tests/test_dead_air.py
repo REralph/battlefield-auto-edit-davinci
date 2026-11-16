@@ -1,0 +1,487 @@
+"""Dead-air cutting: the plan (which gaps, how much is kept), the seam finder (does the camera keep doing the
+same thing across a join?), the Resolve timeline builder against a fake Resolve, and the cut-list files."""
+
+import csv
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+
+from data.config import AppConfig
+from data.detection import Event
+from resolve.resolve_controller import (
+    CutTimelineResult, ResolveCutError, create_cut_timeline, find_source_media_item,
+)
+from tests import helpers
+from video import seam_finder
+from video.dead_air import CutPlan, CutSettings, plan_cuts, read_seam_frames, write_cut_list
+
+FPS = 30.0
+
+
+def kill(number, start, end=None):
+    return Event(
+        event_number=number, timestamp_seconds=start, frame_number=int(start * FPS), timecode="",
+        event_end_seconds=end if end is not None else start + 1.0,
+    )
+
+
+def plan_without_footage(events, frame_count, **settings):
+    """The plan with no seam search (search_seconds=0 never opens any footage)."""
+    base = dict(search_seconds=0.0)
+    base.update(settings)
+    return plan_cuts(events, "no-such-video.mp4", FPS, frame_count, CutSettings(**base))
+
+
+# ----------------------------------------------------------------------
+class PlanningTests(unittest.TestCase):
+    def test_a_long_gap_is_cut_but_the_margins_around_the_kills_stay(self):
+        # kill 1 ends at 11 s, kill 2 starts at 71 s: 60 s apart. Keep 3 s after and 4 s before.
+        plan = plan_without_footage([kill(1, 10, 11), kill(2, 71, 72)], 100 * 30, trim_start=False, trim_end=False)
+        self.assertEqual(len(plan.cuts), 1)
+        cut = plan.cuts[0]
+        self.assertEqual((cut.kind, cut.after_event, cut.before_event), ("gap", 1, 2))
+        self.assertEqual(cut.removed_first, int(14 * FPS))            # 11 + 3 s kept
+        self.assertEqual(cut.removed_last, int(67 * FPS) - 1)         # 71 - 4 s kept
+        self.assertAlmostEqual(cut.removed_seconds, 53.0, places=2)
+
+    def test_gaps_shorter_than_the_threshold_are_left_alone(self):
+        plan = plan_without_footage(
+            [kill(1, 10, 11), kill(2, 25, 26), kill(3, 60, 61)], 120 * 30, trim_start=False, trim_end=False,
+        )
+        self.assertEqual([(c.after_event, c.before_event) for c in plan.cuts], [(2, 3)], "kill 1 -> 2 is only 14 s apart")
+
+    def test_the_threshold_is_adjustable(self):
+        events = [kill(1, 10, 11), kill(2, 40, 41)]                    # 29 s apart
+        self.assertEqual(len(plan_without_footage(events, 3000, min_gap_seconds=20, trim_start=False, trim_end=False).cuts), 1)
+        self.assertEqual(len(plan_without_footage(events, 3000, min_gap_seconds=30, trim_start=False, trim_end=False).cuts), 0)
+
+    def test_footage_before_the_first_and_after_the_last_kill_is_trimmed_on_request(self):
+        events = [kill(1, 100, 101), kill(2, 130, 131)]
+        total = 300 * 30
+        both = plan_without_footage(events, total)
+        kinds = [(c.kind, c.removed_first, c.removed_last) for c in both.cuts]
+        self.assertEqual(kinds[0], ("start", 0, int(96 * FPS) - 1))                    # keeps 4 s before kill 1
+        self.assertEqual(kinds[-1], ("end", int(134 * FPS), total - 1))                # kill 2 ends at 131; keeps 3 s after
+        self.assertEqual([c.kind for c in both.cuts], ["start", "gap", "end"], "the 29 s between the kills is over 20 s")
+        only_start = plan_without_footage(events, total, trim_end=False)
+        self.assertEqual([c.kind for c in only_start.cuts if c.kind != "gap"], ["start"])
+        none = plan_without_footage(events, total, trim_start=False, trim_end=False)
+        self.assertEqual([c.kind for c in none.cuts if c.kind != "gap"], [])
+
+    def test_a_kill_near_the_very_start_or_end_is_not_trimmed(self):
+        plan = plan_without_footage([kill(1, 12, 13), kill(2, 28, 29)], 40 * 30)
+        self.assertEqual(plan.cuts, [], "12 s before the first kill and 11 s after the last are both under 20 s")
+
+    def test_events_are_used_in_time_order_and_a_manual_event_without_an_end_works(self):
+        manual = Event(event_number=9, timestamp_seconds=90.0, frame_number=2700, timecode="")   # no event_end_seconds
+        plan = plan_without_footage([manual, kill(1, 10, 11)], 200 * 30, trim_start=False, trim_end=False)
+        self.assertEqual([(c.after_event, c.before_event) for c in plan.cuts], [(1, 9)])
+        self.assertAlmostEqual(plan.cuts[0].start_seconds, 14.0, places=2)
+
+    def test_no_events_means_no_plan(self):
+        self.assertEqual(plan_without_footage([], 3000).cuts, [])
+
+    def test_keep_segments_are_the_footage_between_the_cuts(self):
+        plan = plan_without_footage([kill(1, 10, 11), kill(2, 71, 72)], 100 * 30, trim_start=False, trim_end=False)
+        cut = plan.cuts[0]
+        self.assertEqual(plan.keep_segments(), [(0, cut.removed_first - 1), (cut.removed_last + 1, 100 * 30 - 1)])
+        kept = sum(b - a + 1 for a, b in plan.keep_segments())
+        self.assertEqual(kept + cut.removed_frames, 100 * 30, "every frame is either kept or removed, none lost or doubled")
+        self.assertAlmostEqual(plan.new_seconds + plan.removed_seconds, plan.original_seconds, places=3)
+
+    def test_a_cut_switched_off_keeps_its_footage(self):
+        plan = plan_without_footage([kill(1, 10, 11), kill(2, 71, 72)], 100 * 30)
+        for cut in plan.cuts:
+            cut.enabled = False
+        self.assertEqual(plan.keep_segments(), [(0, 100 * 30 - 1)])
+        self.assertEqual(plan.removed_seconds, 0.0)
+
+    def test_head_and_tail_trims_leave_no_empty_segments(self):
+        plan = plan_without_footage([kill(1, 100, 101), kill(2, 200, 201)], 300 * 30)
+        segments = plan.keep_segments()
+        self.assertTrue(all(a <= b for a, b in segments))
+        self.assertEqual(segments[0][0], int(96 * FPS), "the video now starts 4 s before the first kill")
+        self.assertEqual(segments[-1][1], int(204 * FPS) - 1, "and ends 3 s after the last")
+        for (a1, b1), (a2, b2) in zip(segments, segments[1:]):
+            self.assertLess(b1, a2)
+
+    def test_settings_are_clamped_and_junk_falls_back(self):
+        clamped = CutSettings(min_gap_seconds=1, keep_after_seconds=-5, keep_before_seconds=1e9, search_seconds=float("nan")).clamped()
+        self.assertEqual(clamped.min_gap_seconds, 5.0)
+        self.assertEqual(clamped.keep_after_seconds, 0.0)
+        self.assertEqual(clamped.keep_before_seconds, 120.0)
+        self.assertEqual(clamped.search_seconds, CutSettings().search_seconds)
+
+    def test_settings_round_trip_through_the_config(self):
+        config = AppConfig()
+        settings = CutSettings(min_gap_seconds=45, keep_after_seconds=2, keep_before_seconds=6, search_seconds=9,
+                               trim_start=False, trim_end=True)
+        settings.store_in(config)
+        again = AppConfig.from_dict(config.to_dict())
+        self.assertEqual(CutSettings.from_config(again), settings)
+
+    def test_a_damaged_config_falls_back_to_the_edit_defaults(self):
+        config = AppConfig.from_dict({"edit_min_gap_seconds": "soon", "edit_keep_after_seconds": 1e12, "edit_trim_start": "yes"})
+        self.assertEqual(config.edit_min_gap_seconds, 20.0)
+        self.assertEqual(config.edit_keep_after_seconds, 120.0)
+        self.assertTrue(config.edit_trim_start)
+
+    def test_progress_and_cancel_are_reported(self):
+        messages = []
+        plan = plan_cuts([kill(1, 10, 11), kill(2, 71, 72)], "no-such-video.mp4", FPS, 3000,
+                         CutSettings(search_seconds=0, trim_start=False, trim_end=False),
+                         progress=lambda d, t, m: messages.append((d, t)))
+        self.assertTrue(messages and messages[-1][0] == messages[-1][1])
+        cancelled = plan_cuts([kill(1, 10, 11), kill(2, 71, 72)], "no-such-video.mp4", FPS, 3000,
+                              CutSettings(search_seconds=0), should_cancel=lambda: True)
+        self.assertTrue(cancelled.cancelled)
+
+
+# ----------------------------------------------------------------------
+class SeamTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="bf5_seam_")
+        cls.addClassCleanup(shutil.rmtree, cls.dir, True)
+
+        # The camera: turns LEFT until 7.9 s, then RIGHT until 11 s, then still until 44 s, then turns
+        # RIGHT until 47.5 s, then LEFT. (pan < 0 = left.) Two kills: one at 5 s, one at 52 s.
+        def pan(t):
+            if t < 7.9:
+                return -3.0
+            if t < 11.0:
+                return 3.0
+            if t < 44.0:
+                return 0.0
+            if t < 47.5:
+                return 3.0
+            return -3.0
+
+        cls.path = os.path.join(cls.dir, "turns.avi")
+        helpers.write_motion_clip(cls.path, 60, pan, fps=FPS)
+        cls.frame_count = 60 * 30
+
+    def open(self):
+        capture = cv2.VideoCapture(self.path)
+        self.addCleanup(capture.release)
+        return capture
+
+    def test_a_left_turn_reads_as_turning_left_and_a_right_turn_as_turning_right(self):
+        capture = self.open()
+        left = seam_finder.measure_window(capture, int(2 * FPS), int(4 * FPS), FPS)
+        right = seam_finder.measure_window(capture, int(9 * FPS), int(10.5 * FPS), FPS)
+        still = seam_finder.measure_window(capture, int(20 * FPS), int(22 * FPS), FPS)
+        for track, expected in ((left, "turning left"), (right, "turning right"), (still, "steady")):
+            velocity = seam_finder._velocities(track, ending_here=True)
+            mid = velocity[len(velocity) // 2]
+            self.assertEqual(seam_finder.describe_motion((float(mid[0]), float(mid[1]))), expected)
+
+    def test_the_cut_joins_two_moments_where_the_camera_moves_the_same_way(self):
+        capture = self.open()
+        # Remove 8 s .. 49 s; the cut may slide up to 4 s into each end.
+        seam = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), int(4 * FPS))
+        self.assertIsNotNone(seam)
+        first_word, last_word = [part.strip() for part in seam.description.split("\u2192")]
+        self.assertEqual(first_word, last_word, f"camera motion must carry on across the join: {seam.description}")
+        self.assertNotEqual(first_word, "", seam.description)
+        vx_out, vx_in = seam.out_velocity[0], seam.in_velocity[0]
+        self.assertGreater(vx_out * vx_in, -1e-6, "never opposite turn directions")
+        self.assertGreaterEqual(seam.quality, 60)
+
+    def test_the_obvious_cut_at_the_two_ends_would_have_been_a_visible_jump(self):
+        # Cutting right at the kept margins (almost no sliding) joins a still camera to a left turn: a visible
+        # lurch. Letting the cut slide finds the right-turn / right-turn pair instead.
+        capture = self.open()
+        naive = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), 4)
+        smart = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), int(4 * FPS))
+        self.assertIsNotNone(naive)
+        self.assertIsNotNone(smart)
+        naive_out, naive_in = [part.strip() for part in naive.description.split("→")]
+        self.assertNotEqual(naive_out, naive_in, f"the scenario must make the plain cut a mismatch: {naive.description}")
+        self.assertGreater(smart.quality, naive.quality + 20)
+        self.assertLess(smart.total_cost, naive.total_cost)
+
+    def test_the_seam_stays_inside_the_allowed_window(self):
+        capture = self.open()
+        seam = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), int(4 * FPS))
+        self.assertGreaterEqual(seam.last_kept_frame, int(8 * FPS) - 1)
+        self.assertLessEqual(seam.last_kept_frame, int(8 * FPS) - 1 + int(4 * FPS))
+        self.assertGreaterEqual(seam.first_kept_frame, int(49 * FPS) + 1 - int(4 * FPS))
+        self.assertLessEqual(seam.first_kept_frame, int(49 * FPS) + 1)
+
+    def test_plan_cuts_uses_the_finder_and_moves_the_cut_inwards_only(self):
+        settings = CutSettings(min_gap_seconds=10, keep_after_seconds=2, keep_before_seconds=2, search_seconds=4,
+                               trim_start=False, trim_end=False)
+        plan = plan_cuts([kill(1, 5, 6), kill(2, 52, 53)], self.path, FPS, self.frame_count, settings)
+        self.assertEqual(len(plan.cuts), 1)
+        cut = plan.cuts[0]
+        self.assertIsNotNone(cut.seam)
+        self.assertGreaterEqual(cut.removed_first, int(8 * FPS), "never cuts into the 2 s kept after the kill")
+        self.assertLessEqual(cut.removed_last, int(50 * FPS) - 1, "never cuts into the 2 s kept before the next kill")
+        self.assertEqual(cut.removed_first, cut.seam.last_kept_frame + 1)
+        self.assertEqual(cut.removed_last, cut.seam.first_kept_frame - 1)
+        self.assertIn("\u2192", cut.seam_text)
+
+    def test_a_fade_to_black_is_never_chosen_as_the_join(self):
+        path = os.path.join(self.dir, "fade.avi")
+        # steady camera throughout, but 8-12 s and 44-48 s are near-black (a death screen / fade)
+        helpers.write_motion_clip(path, 60, lambda t: 0.0, fps=FPS, dark=[(8, 12), (44, 48)])
+        capture = cv2.VideoCapture(path)
+        self.addCleanup(capture.release)
+        seam = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), int(8 * FPS))
+        self.assertIsNotNone(seam)
+        dark = [(int(8 * FPS), int(12 * FPS)), (int(44 * FPS), int(48 * FPS))]
+        for name, frame in (("last kept", seam.last_kept_frame), ("first kept", seam.first_kept_frame)):
+            self.assertFalse(any(a <= frame < b for a, b in dark), f"{name} frame {frame} is inside a dark stretch")
+
+    def test_all_dark_footage_gives_no_seam_rather_than_a_bad_one(self):
+        path = os.path.join(self.dir, "black.avi")
+        helpers.write_motion_clip(path, 30, lambda t: 0.0, fps=FPS, dark=[(0, 30)])
+        capture = cv2.VideoCapture(path)
+        self.addCleanup(capture.release)
+        self.assertIsNone(seam_finder.find_seam(capture, FPS, int(8 * FPS), int(25 * FPS), int(3 * FPS)))
+
+    def test_a_clip_that_cannot_be_read_gives_no_seam(self):
+        capture = cv2.VideoCapture(os.path.join(self.dir, "missing.avi"))
+        self.assertIsNone(seam_finder.find_seam(capture, FPS, 300, 900, 60))
+
+    def test_read_seam_frames_returns_both_pieces_in_order(self):
+        frames, split = read_seam_frames(self.path, int(10 * FPS), int(45 * FPS), FPS, seconds=0.5, max_width=96)
+        self.assertGreater(split, 3)
+        self.assertGreater(len(frames) - split, 3)
+        self.assertLessEqual(frames[0].shape[1], 96)
+        self.assertEqual(read_seam_frames(os.path.join(self.dir, "nope.avi"), 10, 20, FPS), ([], 0))
+
+    def test_cancelling_stops_a_measurement(self):
+        capture = self.open()
+        self.assertIsNone(seam_finder.measure_window(capture, 0, 600, FPS, should_cancel=lambda: True))
+
+
+# ----------------------------------------------------------------------
+class FakeClip:
+    def __init__(self, path, frames=100000):
+        self._props = {"File Path": path, "Frames": str(frames)}
+
+    def GetClipProperty(self, name=None):
+        return self._props.get(name, "")
+
+
+class FakeFolder:
+    def __init__(self, clips=(), subfolders=()):
+        self.clips, self.subfolders = list(clips), list(subfolders)
+
+    def GetClipList(self):
+        return self.clips
+
+    def GetSubFolderList(self):
+        return self.subfolders
+
+
+class FakeTimelineItem:
+    def __init__(self, pool_item, frames):
+        self._pool_item, self._frames = pool_item, frames
+
+    def GetMediaPoolItem(self):
+        return self._pool_item
+
+    def GetDuration(self):
+        return self._frames
+
+
+class FakeBuiltTimeline:
+    def __init__(self, items):
+        self._items = items
+
+    def GetItemListInTrack(self, kind, index):
+        if self._items is RuntimeError:
+            raise RuntimeError("Resolve went away")
+        return self._items if (kind, index) == ("video", 1) else []
+
+    def GetName(self):
+        return "built"
+
+
+class FakeCurrentTimeline:
+    def __init__(self, items=()):
+        self._items = list(items)
+
+    def GetTrackCount(self, kind):
+        return 1
+
+    def GetItemListInTrack(self, kind, index):
+        return self._items
+
+
+class FakeMediaPool:
+    def __init__(self, root, from_clips="ok", existing_names=(), append_ok=True, off_by=0, verify_fails=False):
+        self.root = root
+        self.from_clips = from_clips            # "ok" | "raises" | "none"
+        self.existing = set(existing_names)
+        self.append_ok = append_ok
+        self.off_by = off_by                    # Resolve places this many frames fewer per clip
+        self.verify_fails = verify_fails
+        self.calls = []
+        self.current = None
+
+    def GetRootFolder(self):
+        return self.root
+
+    def _build(self, infos):
+        items = [FakeTimelineItem(i["mediaPoolItem"], i["endFrame"] - i["startFrame"] + 1 - self.off_by) for i in infos]
+        return FakeBuiltTimeline(RuntimeError if self.verify_fails else items)
+
+    def CreateTimelineFromClips(self, name, infos):
+        self.calls.append(("from_clips", name, infos))
+        if self.from_clips == "raises":
+            raise AttributeError("not in this Resolve build")
+        if self.from_clips == "none" or name in self.existing:
+            return None
+        self.existing.add(name)
+        return self._build(infos)
+
+    def CreateEmptyTimeline(self, name):
+        self.calls.append(("empty", name))
+        if name in self.existing:
+            return None
+        self.existing.add(name)
+        self.current = FakeBuiltTimeline([])
+        return self.current
+
+    def AppendToTimeline(self, infos):
+        self.calls.append(("append", infos))
+        if not self.append_ok:
+            return []
+        self.current._items = self._build(infos)._items
+        return [object()] * len(infos)
+
+
+class FakeCutProject:
+    def __init__(self, pool):
+        self.pool = pool
+        self.set_current = []
+
+    def GetMediaPool(self):
+        return self.pool
+
+    def SetCurrentTimeline(self, timeline):
+        self.set_current.append(timeline)
+
+
+class ResolveCutTests(unittest.TestCase):
+    SOURCE = r"C:\Videos\BF5\game.mkv"
+
+    def setUp(self):
+        self.clip = FakeClip(self.SOURCE)
+        self.segments = [(0, 599), (1200, 1799), (3000, 3299)]
+
+    def make(self, **pool_kwargs):
+        pool = FakeMediaPool(FakeFolder([self.clip]), **pool_kwargs)
+        return FakeCutProject(pool), pool
+
+    def test_a_new_timeline_is_built_from_the_kept_segments_and_checked_afterwards(self):
+        project, pool = self.make()
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "BF5 cut - game")
+        self.assertIsInstance(result, CutTimelineResult)
+        self.assertTrue(result.verified)
+        self.assertEqual((result.placed_clips, result.placed_frames), (3, 600 + 600 + 300))
+        kind, name, infos = pool.calls[0]
+        self.assertEqual((kind, name), ("from_clips", "BF5 cut - game"))
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], self.segments)
+        self.assertTrue(all(i["mediaPoolItem"] is self.clip for i in infos))
+
+    def test_the_source_clip_is_found_on_the_current_timeline_first(self):
+        on_timeline = FakeClip(self.SOURCE.lower())          # Windows paths compare case-insensitively
+        timeline = FakeCurrentTimeline([FakeTimelineItem(on_timeline, 10)])
+        project = FakeCutProject(FakeMediaPool(FakeFolder([])))
+        self.assertIs(find_source_media_item(project, timeline, self.SOURCE), on_timeline)
+
+    def test_the_media_pool_is_searched_including_sub_folders(self):
+        deep = FakeClip(self.SOURCE)
+        root = FakeFolder([FakeClip(r"C:\other.mkv")], [FakeFolder([], [FakeFolder([deep])])])
+        project = FakeCutProject(FakeMediaPool(root))
+        self.assertIs(find_source_media_item(project, FakeCurrentTimeline(), self.SOURCE), deep)
+
+    def test_a_recording_that_is_not_in_resolve_says_so(self):
+        project = FakeCutProject(FakeMediaPool(FakeFolder([FakeClip(r"C:\other.mkv")])))
+        with self.assertRaises(ResolveCutError) as raised:
+            create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "x")
+        self.assertIn("game.mkv", str(raised.exception))
+        self.assertIn("Media Pool", str(raised.exception))
+
+    def test_nothing_to_keep_is_refused(self):
+        project, _ = self.make()
+        with self.assertRaises(ResolveCutError):
+            create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, [], "x")
+
+    def test_a_name_already_in_use_gets_a_number(self):
+        project, pool = self.make(existing_names={"BF5 cut - game", "BF5 cut - game (2)"})
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "BF5 cut - game")
+        self.assertEqual(result.timeline_name, "BF5 cut - game (3)")
+
+    def test_older_resolve_without_create_from_clips_uses_the_two_step_route(self):
+        project, pool = self.make(from_clips="raises")
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+        self.assertTrue(result.verified)
+        self.assertEqual([c[0] for c in pool.calls], ["from_clips", "empty", "append"])
+        self.assertEqual(len(project.set_current), 1, "the new timeline is made current before clips are appended")
+
+    def test_a_failed_append_is_reported_not_hidden(self):
+        project, _ = self.make(from_clips="raises", append_ok=False)
+        with self.assertRaises(ResolveCutError):
+            create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+
+    def test_frames_resolve_reports_short_are_not_called_verified(self):
+        project, _ = self.make(off_by=1)          # Resolve placed one frame fewer per clip
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+        self.assertFalse(result.verified)
+        self.assertEqual(result.placed_frames, result.expected_frames - 3)
+
+    def test_a_timeline_that_cannot_be_re_read_is_unverified_not_failed(self):
+        project, _ = self.make(verify_fails=True)
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+        self.assertFalse(result.verified)
+        self.assertIn("Resolve went away", result.verification_error)
+
+    def test_segments_past_the_end_of_the_clip_are_clamped(self):
+        short = FakeClip(self.SOURCE, frames=1500)
+        pool = FakeMediaPool(FakeFolder([short]))
+        result = create_cut_timeline(FakeCutProject(pool), FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+        infos = pool.calls[0][2]
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(0, 599), (1200, 1499)])
+        self.assertEqual(result.expected_frames, 600 + 300)
+
+
+# ----------------------------------------------------------------------
+class CutListTests(unittest.TestCase):
+    def test_the_cut_list_files_describe_what_was_removed_and_kept(self):
+        out = helpers.make_temp_dir(self)
+        plan = plan_without_footage([kill(1, 10, 11), kill(2, 71, 72)], 100 * 30, trim_start=False, trim_end=False)
+        csv_path, json_path = write_cut_list(plan, os.path.join(out, "nested", "result"))
+        with open(csv_path, newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["kind"], "gap")
+        self.assertEqual(rows[0]["remove_from"], "00:00:14.000")
+        with open(json_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["frame_count"], 3000)
+        self.assertEqual(data["keep_segments"][0]["first_frame"], 0)
+        self.assertEqual(len(data["keep_segments"]), 2)
+        self.assertAlmostEqual(data["removed_seconds"] + data["new_seconds"], data["original_seconds"], places=2)
+
+    def test_an_empty_plan_still_writes_valid_files(self):
+        out = helpers.make_temp_dir(self)
+        plan = CutPlan("v.mp4", FPS, 3000, CutSettings())
+        csv_path, json_path = write_cut_list(plan, out)
+        self.assertTrue(os.path.exists(csv_path))
+        with open(json_path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["keep_segments"][0]["first_frame"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

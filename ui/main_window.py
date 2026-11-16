@@ -8,8 +8,8 @@ cross-cutting concerns -- background analysis threading, Resolve
 communication, and keeping every page's view of `events`/`selected_index`
 in sync.
 
-Nav is WORKFLOW (the VIDEO -> ANALYSIS -> RESOLVE stages on one page), CALIBRATE and
-SETTINGS; PREVIEW is a real page but reached only via the ANALYSIS stage's REVIEW MARKERS
+Nav is WORKFLOW (the VIDEO -> ANALYSIS -> RESOLVE stages on one page), EDIT (cut the dead air
+between kills), CALIBRATE and SETTINGS; PREVIEW is a real page but reached only via the ANALYSIS stage's REVIEW MARKERS
 button, not a permanent nav tab. Only the page being shown is mapped (see show_page()).
 
 Threading model: video loading, analysis and Resolve API calls run on worker threads. Workers
@@ -47,6 +47,7 @@ from resolve.resolve_controller import (
     get_resolve,
 )
 from ui.pages.calibrate_page import CalibratePage
+from ui.pages.edit_page import EditPage
 from ui.pages.preview_page import PreviewPage
 from ui.pages.settings_page import SettingsPage
 from ui.pages.workflow_page import WorkflowPage
@@ -70,7 +71,7 @@ COLORS = {
     "danger": "#FF5C5C",
 }
 
-NAV_ITEMS = ["WORKFLOW", "CALIBRATE", "SETTINGS"]
+NAV_ITEMS = ["WORKFLOW", "EDIT", "CALIBRATE", "SETTINGS"]
 
 _MSG_PROGRESS = "progress"
 _MSG_EVENT = "event"
@@ -196,6 +197,10 @@ class MainWindow:
     def shutdown(self) -> None:
         """Cancel this window's own repeating timers (queue polling, the REF CODES countdown) so nothing
         is left scheduled against a window that is about to be destroyed. Safe to call twice."""
+        for page in self.pages.values():          # pages with their own timers/threads (EDIT: playback + search)
+            stop = getattr(page, "shutdown", None)
+            if callable(stop):
+                stop()
         for attr in ("_poll_job", "_ref_codes_job"):
             job = getattr(self, attr, None)
             setattr(self, attr, None)
@@ -245,6 +250,7 @@ class MainWindow:
 
         self.pages = {
             "WORKFLOW": WorkflowPage(self.content_frame, self, COLORS),
+            "EDIT": EditPage(self.content_frame, self, COLORS),
             "CALIBRATE": CalibratePage(self.content_frame, self, COLORS),
             "SETTINGS": SettingsPage(self.content_frame, self, COLORS),
             "PREVIEW": PreviewPage(self.content_frame, self, COLORS),  # reached via REVIEW, not a nav tab
@@ -473,7 +479,7 @@ class MainWindow:
         """Re-render the event views -- only the page on screen. A page that isn't showing is
         refreshed by its own on_show() when it's next opened; refreshing it now would decode video
         frames and rebuild widgets nobody can see, on every new event during a scan."""
-        for name in ("WORKFLOW", "PREVIEW"):
+        for name in ("WORKFLOW", "EDIT", "PREVIEW"):
             page = self.pages.get(name)
             if page is not None and page is self._visible_page and hasattr(page, "refresh"):
                 page.refresh()

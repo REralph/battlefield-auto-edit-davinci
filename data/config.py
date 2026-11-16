@@ -31,6 +31,11 @@ CONFIDENCE_RANGE = (0.50, 0.99)   # the SETTINGS slider's limits
 FRAME_SAMPLING_RANGE = (1, 10)
 MARKER_NAME_MAX_LENGTH = 60
 
+# EDIT page (dead-air cutting): how far each field may be set, in seconds.
+EDIT_MIN_GAP_RANGE = (5.0, 3600.0)
+EDIT_KEEP_RANGE = (0.0, 120.0)
+EDIT_SEARCH_RANGE = (0.0, 20.0)
+
 
 @dataclass
 class AppConfig:
@@ -52,6 +57,14 @@ class AppConfig:
     # --- Resolve ---
     marker_name: str = "Kill"
     marker_color: str = "Red"
+
+    # --- EDIT: cutting dead air out between kills (video/dead_air.py) ---
+    edit_min_gap_seconds: float = 20.0        # only gaps at least this long (kill to next kill) are cut
+    edit_keep_after_seconds: float = 3.0      # always keep this much after a kill
+    edit_keep_before_seconds: float = 4.0     # always keep this much before the next kill
+    edit_search_seconds: float = 6.0          # how far a cut may slide to find a matching moment
+    edit_trim_start: bool = True              # also drop the footage before the first kill
+    edit_trim_end: bool = True                # ... and after the last kill
 
     # --- App/onboarding ---
     show_welcome_guide: bool = True
@@ -78,7 +91,16 @@ class AppConfig:
         )
         merged["frame_sampling"] = int(round(sampling))
 
-        for name in ("enable_neighbor_validation", "multiple_skull_detection", "show_welcome_guide", "developer_mode"):
+        for name, bounds in (
+            ("edit_min_gap_seconds", EDIT_MIN_GAP_RANGE), ("edit_keep_after_seconds", EDIT_KEEP_RANGE),
+            ("edit_keep_before_seconds", EDIT_KEEP_RANGE), ("edit_search_seconds", EDIT_SEARCH_RANGE),
+        ):
+            merged[name] = as_finite_float(merged[name], getattr(defaults, name), *bounds)
+
+        for name in (
+            "enable_neighbor_validation", "multiple_skull_detection", "show_welcome_guide", "developer_mode",
+            "edit_trim_start", "edit_trim_end",
+        ):
             if not isinstance(merged[name], bool):
                 merged[name] = getattr(defaults, name)
 

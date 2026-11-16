@@ -5,12 +5,10 @@ Core "Auto Highlights" range calculation: given a list of kill timestamps
 and pre/post padding, compute the set of (start, end) windows worth
 keeping, merging any that overlap.
 
-This function is fully implemented and tested, unlike the actual timeline
-cutting (see resolve.resolve_controller.apply_auto_highlights, still a
-placeholder) -- the spec calls for the *architecture* to support automatic
-editing without shipping unreliable auto-cutting in v1. Computing which
-ranges to keep is safe and deterministic; acting on them by deleting
-footage is not, so that part stays manual/future work.
+Nothing in the app uses this module any more: the EDIT tab (ui/pages/edit_page.py,
+video/dead_air.py) does the real thing -- it removes the dead air *between* kills and joins the footage
+seamlessly -- rather than keeping fixed windows around each kill. This stays as a small, tested helper
+for anyone who wants plain "keep N seconds either side of every kill" ranges.
 """
 
 from __future__ import annotations

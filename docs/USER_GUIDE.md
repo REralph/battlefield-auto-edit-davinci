@@ -10,10 +10,12 @@ The detailed guide. For an overview, see the [README](../README.md).
    **AUTO-DETECT FROM TEST FOOTAGE**, then **SAVE CALIBRATION**. It is remembered for every future video.
 3. **Every recording** (WORKFLOW tab) -- drag the video in → **ANALYSE VIDEO** → with Resolve open on a timeline,
    **SEND N MARKERS TO RESOLVE**.
+4. **Optional -- cut the dead air** (EDIT tab) -- **FIND DEAD AIR**, glance at the joins, then
+   **CREATE CUT TIMELINE IN RESOLVE**.
 
 ## The app at a glance
 
-Three tabs in the nav bar; the everyday path is one page:
+Four tabs in the nav bar; the everyday path is one page:
 
 ```
 WORKFLOW:   01 VIDEO  →  02 ANALYSIS  →  03 RESOLVE
@@ -22,6 +24,7 @@ WORKFLOW:   01 VIDEO  →  02 ANALYSIS  →  03 RESOLVE
 | Tab | What it does |
 |---|---|
 | **WORKFLOW** | **01 VIDEO**: drag a recording in (or SELECT VIDEO). **02 ANALYSIS**: ANALYSE VIDEO shows progress, a live preview of the latest detection and a MARKERS FOUND counter; when it finishes, REVIEW MARKERS opens PREVIEW and SEND TO RESOLVE sends. **03 RESOLVE**: connection status, "Markers ready: N" and one **SEND N MARKERS TO RESOLVE** button. |
+| **EDIT** | Cut the dead air out between your kills: finds every long gap with no kill in it and builds a new, shorter timeline in Resolve, joined where the camera is doing the same thing on both sides. |
 | **CALIBRATE** | Teach the app what the skull looks like and where it appears (done once, remembered permanently), plus the bookmark time adjustment. |
 | **SETTINGS** | Detection confidence, frame sampling, multiple-skull detection, marker name/colour, calibration management, Developer Mode. |
 | **PREVIEW** *(via REVIEW MARKERS)* | Step through the detected events with box overlays and zoom, add a marker by hand, delete one. |
@@ -134,6 +137,43 @@ write fails you get a clear message and the setting stays active for the session
 file never stops the app from starting (bad values fall back to defaults, numbers are clamped to the slider
 ranges).
 
+## EDIT: cutting the dead air
+
+Needs a loaded video whose kills have been found (analyse it on WORKFLOW first). Nothing is changed in place: your
+recording and your Resolve timeline are never touched -- the result is a **new timeline** beside the old one.
+
+```
+kill ........ long quiet gap ........ kill
+[kill][a little after] ✂   ✂ [a little before][kill]
+```
+
+1. **FIND DEAD AIR** looks at the gaps between consecutive kills (a kill "ends" when its skull leaves the kill feed).
+   Every gap at least *Cut gaps longer than* seconds long is cut, except *Keep after each kill* seconds after the
+   first kill and *Keep before the next kill* seconds before the next one. Optionally the footage before the first
+   kill and after the last one is trimmed too. (Defaults: 20 s, 3 s, 4 s, both ends trimmed. They're remembered.)
+2. **The join is chosen, not guessed.** Cutting out the middle of a gap leaves two pieces that butt together. If the
+   camera is swinging left at the end of the first piece and the second starts with a still view (or a turn to the
+   right) the cut jumps. So the app measures the camera motion in the footage around each gap -- the picture's slide
+   between frames, taken from the middle of the screen so the HUD, minimap and your weapon don't count -- and picks
+   the pair of moments where the camera is doing **the same thing** (turning left → turning left, standing still →
+   standing still, ...), preferring moments that also look alike. *Look for a matching moment within* is how far a cut
+   may slide into the quiet stretch to find one; if the first search finds no convincing match it looks wider once (up
+   to three times as far) before settling. Fades, death screens and other near-black frames are never used as a join.
+3. **Review it.** Each cut is a row: tick it off to keep that footage, click it to see the last frame kept next to the
+   first frame after the cut, and **PLAY THE JOIN** to watch the second before and after the cut. The match % and the
+   plain-words description ("turning left → turning left · match 91%") say how good the join is; a low number
+   means no better pair of moments existed nearby -- untick it, or widen the search and press FIND DEAD AIR again.
+4. **CREATE CUT TIMELINE IN RESOLVE** builds `BF5 cut - <video name>` from the kept stretches (picture and sound
+   together, via Resolve's own `CreateTimelineFromClips`; older Resolve builds use `CreateEmptyTimeline` +
+   `AppendToTimeline`). The new timeline is **re-read afterwards** and the result says how many clips and how long it
+   really is. **SAVE CUT LIST** writes `cut_list.csv` and `cut_plan.json` (what was removed, the kept frame ranges)
+   beside the other result files, so the edit can also be rebuilt by hand. The recording must already be in Resolve's
+   Media Pool (or on the timeline) so it can be found.
+
+The plan goes stale -- and the buttons switch off -- if the video or the kills change (a marker added or deleted in
+PREVIEW, a new analysis); press FIND DEAD AIR again. A long recording takes a little while: each gap's footage has to be
+read to measure the camera (four gaps are examined at once, and CANCEL stops it).
+
 ## Reference codes (REF CODES switch, top right)
 
 For telling Claude exactly what to change: flip **REF CODES** at the top right of the window and every page,
@@ -171,7 +211,9 @@ BF5_Auto_Marker/
 │   └── crash_log.py               size-capped crash_log.txt
 ├── video/
 │   ├── video_probe.py             metadata, frame extraction
-│   └── video_scanner.py           the scan loop: region crop, detection, neighbour check, event grouping
+│   ├── video_scanner.py           the scan loop: region crop, detection, neighbour check, event grouping
+│   ├── dead_air.py                EDIT: which gaps to cut, the kept footage, cut-list files
+│   └── seam_finder.py             EDIT: camera-motion measurement and choosing the seamless join
 ├── detectors/
 │   ├── skull_detector.py          grayscale multi-template matcher (the original detector)
 │   ├── reference_profile.py       a reference as colour + mask + grayscale/edge/contrast/binary/inverted views
@@ -185,11 +227,11 @@ BF5_Auto_Marker/
 │   ├── detection.py               Event / SkullSighting, timestamp parsing + formatting
 │   ├── colour_label.py            names a skull's colour ("White", "Gold") for labels
 │   ├── export.py                  CSV / TXT / JSON writers, the analysis log
-│   └── highlights.py              keep-range maths for a future auto-highlights feature
+│   └── highlights.py              plain "N seconds either side of each kill" ranges (unused; EDIT supersedes it)
 ├── ui/
 │   ├── main_window.py             shell: nav, page switching, worker→UI queue, analysis/send controllers
 │   ├── window_perf.py             cheap resizing and monitor changes (see below)
-│   ├── pages/                     workflow_page (+ video/analyse/resolve stages), calibrate_page,
+│   ├── pages/                     workflow_page (+ video/analyse/resolve stages), edit_page, calibrate_page,
 │   │                              preview_page, settings_page
 │   └── …                          scrubber, timelines, preview panels, dialogs; devtools.py = the reference-code chips
 ├── tests/                         the automated test suite (see below)
@@ -242,13 +284,10 @@ timeline stands in).
 * The live preview decodes a frame only when the latest event actually changes.
 * Calibration actions that decode whole clips run off the UI thread.
 
-## Not implemented (deliberate placeholders)
+## Not implemented (deliberate placeholder)
 
-* `apply_color_grade()` (`resolve/resolve_controller.py`) -- needs your specific PowerGrade or LUT.
-* `apply_auto_highlights()` -- the keep-range *calculation* (`data/highlights.py`) exists; automatically cutting a
-  timeline does not, because a bad automatic cut costs far more than an ignorable wrong marker.
-
-Neither is reachable from the UI.
+* `apply_color_grade()` (`resolve/resolve_controller.py`) -- needs your specific PowerGrade or LUT. Not reachable from
+  the UI. (Cutting dead air, once a placeholder too, is the EDIT tab.)
 
 ## Troubleshooting
 
@@ -281,6 +320,8 @@ faster.
   time adjustment (or move the clip) -- the app does not read the clip's position on the timeline.
 * **The kill-confirmed skull appears in one fixed region of the screen**, at about the same size in every clip of the
   same resolution (other resolutions are scaled proportionally).
+* **EDIT only knows the kills found in this session** (plus any you added by hand). A kill the detector missed is
+  treated as dead air inside the gap around it -- add it in PREVIEW before running EDIT.
 * **White and gold skulls are the two variants.** Another colour works the same way if you upload a reference for it,
   but only white and gold have been checked on real footage.
 * **Sampling every Nth frame is enough:** a skull must stay on screen long enough to be seen on neighbouring sampled
@@ -291,13 +332,16 @@ faster.
 * The automated tests use generated clips and a fake Resolve timeline. Real gameplay footage was checked by hand
   during development and Resolve through actual use -- not by the suite -- so after a Resolve update, or a game
   HUD/skin change, re-run **CALIBRATION TEST** and send a handful of markers before trusting a big batch.
+* EDIT's joins match camera motion and overall look; they cannot hide a change of place, and the sound is cut with
+  the picture (no cross-fade is added). Building the cut timeline was written against Resolve's own scripting
+  documentation and a fake Resolve in the tests; check the first real cut timeline you make.
 * Resolve allows one marker per frame, so when two markers would share a frame the later one moves to the next free
   frame (you're told).
 * Reference codes are numbered in build order, so the numbers can change when the app changes (the copied text always
   names the element as well).
 * There is no undo for "RESET CALIBRATION"; it asks first and removes the saved region, references and test footage.
-* The project folder is not under version control and `calibration/` is about 70 MB (mostly test footage). Copy the
-  whole `BF5_Auto_Marker` folder before big changes.
+* `calibration/` (about 70 MB, mostly test footage), `config.json` and your footage are deliberately **not** in git
+  (they are in `.gitignore`), so git does not back them up. Copy `calibration/` and `config.json` somewhere safe.
 
 ## Maintenance and next steps
 

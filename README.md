@@ -4,7 +4,7 @@
 ![OpenCV](https://img.shields.io/badge/OpenCV-computer%20vision-5C3EE8?logo=opencv&logoColor=white)
 ![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter-1f6feb)
 ![DaVinci Resolve](https://img.shields.io/badge/DaVinci%20Resolve-scripting%20API-233A51)
-![Tests](https://img.shields.io/badge/tests-197%20unittest-brightgreen)
+![Tests](https://img.shields.io/badge/tests-262%20unittest-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 A dark-mode Windows desktop app that automates the "find the kill, mark the kill" part of a
@@ -20,10 +20,13 @@ installing the dependencies.
   turns detections into one bookmark per kill.
 - **Video editor automation**: sends the markers straight to the open DaVinci Resolve timeline through
   Resolve's scripting API, and writes CSV/TXT/JSON result files.
+- **Dead-air cutting** (EDIT tab): finds the long gaps between kills and builds a shorter timeline in Resolve,
+  choosing each cut where the camera is doing the same thing on both sides (phase-correlation camera motion
+  plus a look-alike check), so the join reads as one continuous move.
 - **Desktop UI** in CustomTkinter with drag-and-drop, a live detection preview, a marker review page
   and one-time calibration that is reused for every video.
 - **Robust by design**: atomic saves, tolerance of damaged settings files and full disks, and a
-  197-test `unittest` suite that drives the real window against a fake Resolve timeline.
+  262-test `unittest` suite that drives the real window against a fake Resolve timeline.
 
 | Analysis finished | Reviewing the markers |
 |---|---|
@@ -69,7 +72,7 @@ threshold is never lowered to make something "work".
 
 ## Tests
 
-A 197-test standard-library `unittest` suite covers settings and persistence (including full-disk and
+A 262-test standard-library `unittest` suite covers settings and persistence (including full-disk and
 damaged-file cases), calibration storage, the detectors, the whole scan loop on generated clips, and the real
 window end to end against a fake DaVinci Resolve timeline:
 
