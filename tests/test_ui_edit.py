@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -69,28 +70,35 @@ class EditPageCase(UiTestCase):
         self.page.trim_start_var.set(False)
         self.page.trim_end_var.set(False)
 
-    def find(self):
+    def find(self, accept=True):
         self.small_settings()
         self.page._on_find()
         self.wait_for(lambda: self.page.plan is not None, 60, "the dead-air search")
         self.pump(0.3)
+        if accept:
+            self.page._on_accept()
+            self.pump(0.1)
 
 
 class NavigationAndStates(EditPageCase):
-    def test_edit_is_a_tab_between_workflow_and_calibrate(self):
+    def test_editing_is_its_own_tab_and_calibration_is_not_a_tab(self):
         import ui.main_window as main_window
-        self.assertEqual(main_window.NAV_ITEMS[:3], ["WORKFLOW", "EDIT", "CALIBRATE"])
-        self.assertIn("EDIT", self.app.nav_buttons)
-        self.app.nav_buttons["EDIT"].invoke()
+        self.assertEqual(main_window.NAV_ITEMS, ["UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"])
+        self.assertIn("EDITING", self.app.nav_buttons)
+        self.assertNotIn("CALIBRATION", self.app.nav_buttons)
+        self.assertIs(self.page, self.app.pages["EDITING"])
+        self.app.show_page("SETTINGS")
         self.pump(0.2)
+        self.app.nav_buttons["EDITING"].invoke()
+        self.pump(0.3)
+        self.assertEqual(self.app.current_page_name, "EDITING")
         self.assertTrue(self.page.winfo_ismapped())
-        self.assertEqual(self.app.current_page_name, "EDIT")
-
+        self.assertIn("EDITING", self.texts(self.page))
     def test_without_a_video_it_explains_what_to_do_and_cannot_start(self):
         self.app.show_page("EDIT")
         self.pump(0.2)
         self.assertEqual(str(self.page.find_btn.cget("state")), "disabled")
-        self.assertIn("Load a video", self.page.status_label.cget("text"))
+        self.assertIn("Upload a video", self.page.status_label.cget("text"))
         self.assertEqual(str(self.page.create_btn.cget("state")), "disabled")
 
     def test_with_a_video_but_no_kills_it_says_so(self):
@@ -241,6 +249,69 @@ class FindingDeadAir(EditPageCase):
         self.assertEqual(self.page._row_frames, {})
 
 
+class AcceptingTheCuts(EditPageCase):
+    """The edit is only built or rendered once the cuts have been accepted."""
+
+    def test_nothing_can_be_built_until_the_cuts_are_accepted(self):
+        self.load()
+        self.find(accept=False)
+        self.assertEqual(str(self.page.accept_btn.cget("state")), "normal")
+        self.assertIn("accept the cuts", self.page.accept_label.cget("text"))
+        self.assertEqual(str(self.page.create_btn.cget("state")), "disabled")
+        self.assertEqual(str(self.page.render_btn.cget("state")), "disabled")
+        self.page._on_create()
+        self.page._on_render()
+        self.pump(0.3)
+        self.assertEqual(self.pool.calls, [], "refused: not accepted")
+        self.assertFalse(self.page._creating or self.page._rendering)
+
+    def test_accepting_unlocks_the_edit(self):
+        self.load()
+        self.find(accept=False)
+        self.page.accept_btn.invoke()
+        self.pump(0.2)
+        self.assertEqual(str(self.page.create_btn.cget("state")), "normal")
+        self.assertEqual(str(self.page.render_btn.cget("state")), "normal")
+        self.assertEqual(str(self.page.accept_btn.cget("state")), "disabled", "already accepted")
+        self.assertIn("Accepted", self.page.accept_label.cget("text"))
+
+    def test_changing_a_cut_asks_for_acceptance_again(self):
+        self.load()
+        self.find()
+        cut = self.page.plan.cuts[0]
+        self.assertEqual(str(self.page.create_btn.cget("state")), "normal")
+        self.page._enabled_vars[cut.number].set(False)
+        self.page._on_toggle(cut, self.page._enabled_vars[cut.number])
+        self.page._enabled_vars[cut.number].set(True)
+        self.page._on_toggle(cut, self.page._enabled_vars[cut.number])
+        self.assertEqual(str(self.page.create_btn.cget("state")), "disabled")
+        self.assertEqual(str(self.page.accept_btn.cget("state")), "normal")
+
+    def test_searching_again_asks_for_acceptance_again(self):
+        self.load()
+        self.find()
+        self.assertTrue(self.page._accepted)
+        self.find(accept=False)
+        self.assertFalse(self.page._accepted)
+        self.assertEqual(str(self.page.create_btn.cget("state")), "disabled")
+
+    def test_the_cut_list_can_be_saved_without_accepting(self):
+        self.load()
+        self.find(accept=False)
+        self.assertEqual(str(self.page.save_list_btn.cget("state")), "normal")
+        self.page._on_save_list()
+        self.assertIn("Saved cut_list.csv", self.page.result_label.cget("text"))
+
+    def test_there_is_nothing_to_accept_without_a_plan_or_with_every_cut_off(self):
+        self.load()
+        self.assertEqual(str(self.page.accept_btn.cget("state")), "disabled")
+        self.find(accept=False)
+        cut = self.page.plan.cuts[0]
+        self.page._enabled_vars[cut.number].set(False)
+        self.page._on_toggle(cut, self.page._enabled_vars[cut.number])
+        self.assertEqual(str(self.page.accept_btn.cget("state")), "disabled")
+
+
 class ReviewingTheCuts(EditPageCase):
     def test_switching_a_cut_off_updates_the_totals_and_the_footage_kept(self):
         self.load()
@@ -255,6 +326,8 @@ class ReviewingTheCuts(EditPageCase):
         self.assertEqual(str(self.page.create_btn.cget("state")), "disabled", "with every cut off there is nothing to create")
         self.page._enabled_vars[plan.cuts[0].number].set(True)
         self.page._on_toggle(plan.cuts[0], self.page._enabled_vars[plan.cuts[0].number])
+        self.assertEqual(str(self.page.create_btn.cget("state")), "disabled", "changed: accept again")
+        self.page._on_accept()
         self.assertEqual(str(self.page.create_btn.cget("state")), "normal")
 
     def test_selecting_a_cut_shows_the_frames_either_side_of_the_join(self):
@@ -384,12 +457,223 @@ class CreatingTheEdit(EditPageCase):
         self.wait_for(lambda: "TIMELINE CREATED" in self.page.result_label.cget("text"), 20, "the timeline")
         self.assertEqual((os.path.getsize(self.video), os.path.getmtime(self.video)), before)
 
+    def test_shutdown_gives_a_running_worker_a_moment_but_never_hangs_on_it(self):
+        self.load()
+        gate = threading.Event()
+        self.page._spawn(gate.wait, 30)
+        worker = self.page._threads[-1]
+        started = time.time()
+        self.page.shutdown(wait=0.2)
+        self.assertLess(time.time() - started, 2.0, "a worker that won't finish is not waited for forever")
+        self.assertTrue(worker.is_alive())
+        gate.set()
+        self.page.shutdown(wait=5)
+        self.assertFalse(worker.is_alive(), "a worker that finishes in time is waited for")
+        self.assertEqual(self.page._threads, [])
+
     def test_shutdown_stops_a_search_and_playback(self):
         self.load()
         self.find()
         self.page.shutdown()
         self.assertTrue(self.page._cancel.is_set())
         self.assertIsNone(self.page._play_job)
+
+
+
+class RenderingTheVideo(EditPageCase):
+    def setUp(self):
+        super().setUp()
+        import resolve.resolve_controller as controller
+        patcher = mock.patch.object(controller, "RENDER_POLL_SECONDS", 0.01)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.render_dir = os.path.join(self.state_dir, "videos")
+        self.opened = []
+        patcher = mock.patch.object(os, "startfile", lambda path: self.opened.append(path), create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def render(self, wait=30):
+        self.page.render_dir_var.set(self.render_dir)
+        self.page._on_render()
+        self.wait_for(lambda: not self.page._rendering, wait, "the render to end")
+        self.pump(0.2)
+
+    def test_the_save_folder_defaults_to_the_videos_output_folder_and_can_be_changed(self):
+        from data.export import output_dir_path
+        self.load()
+        self.assertEqual(self.page.render_dir_var.get(), output_dir_path(self.video))
+        self.page.render_dir_var.set(r"D:\My renders")
+        self.page._refresh_state()
+        self.assertEqual(self.page.render_dir_var.get(), r"D:\My renders", "an edited folder is not overwritten")
+
+    def test_browse_fills_the_folder_and_cancelling_the_dialog_changes_nothing(self):
+        self.load()
+        before = self.page.render_dir_var.get()
+        with mock.patch.object(self.edit_page_module.filedialog, "askdirectory", return_value=""):
+            self.page._on_browse()
+        self.assertEqual(self.page.render_dir_var.get(), before)
+        with mock.patch.object(self.edit_page_module.filedialog, "askdirectory", return_value="D:/Renders/BF5"):
+            self.page._on_browse()
+        self.assertEqual(self.page.render_dir_var.get(), os.path.normpath("D:/Renders/BF5"))
+
+    def test_render_is_only_available_with_a_plan_that_has_a_cut(self):
+        self.load()
+        self.assertEqual(str(self.page.render_btn.cget("state")), "disabled")
+        self.find()
+        self.assertEqual(str(self.page.render_btn.cget("state")), "normal")
+        cut = self.page.plan.cuts[0]
+        self.page._enabled_vars[cut.number].set(False)
+        self.page._on_toggle(cut, self.page._enabled_vars[cut.number])
+        self.assertEqual(str(self.page.render_btn.cget("state")), "disabled")
+
+    def test_render_builds_the_cut_timeline_if_needed_then_renders_it_to_a_file(self):
+        self.load()
+        self.find()
+        self.render()
+        text = self.page.result_label.cget("text")
+        self.assertIn("VIDEO RENDERED", text)
+        self.assertIn("session - cut.mp4", text)
+        self.assertIn("MP4 / H.264", text)
+        self.assertTrue(os.path.exists(os.path.join(self.render_dir, "session - cut.mp4")))
+        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips"], "one timeline built for it")
+        self.assertEqual(self.project.render_calls, ["add", "start"])
+        self.assertEqual(self.project.settings_seen[0]["TargetDir"], self.render_dir)
+        self.assertTrue(self.page.show_folder_btn.winfo_ismapped())
+        self.assertFalse(self.page.cancel_render_btn.winfo_ismapped())
+        self.assertFalse(self.page.render_progress.winfo_ismapped())
+        self.assertEqual(str(self.page.render_btn.cget("state")), "normal", "can render again")
+
+    def test_an_already_built_cut_timeline_is_reused_not_built_twice(self):
+        self.load()
+        self.find()
+        self.page._on_create()
+        self.wait_for(lambda: not self.page._creating, 20, "the timeline")
+        self.pump(0.1)
+        self.render()
+        self.assertIn("VIDEO RENDERED", self.page.result_label.cget("text"))
+        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips"], "the render used the timeline already made")
+
+    def test_changed_cuts_mean_a_fresh_timeline_not_the_stale_one(self):
+        self.load()
+        self.find()
+        self.page._on_create()
+        self.wait_for(lambda: not self.page._creating, 20, "the timeline")
+        self.page._built_segments = ((0, 10),)          # as if the timeline had been built from different cuts
+        self.render()
+        # built again (not reused): the name was taken, so Resolve refused it once and the second try got "(2)"
+        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips", "from_clips", "from_clips"])
+        self.assertIn("(2)", self.project.pool.timelines[-1].GetName())
+
+    def test_the_progress_bar_and_percentage_show_while_it_renders(self):
+        self.load()
+        self.find()
+        self.project.status_script = [("Rendering", 10), ("Rendering", 40)]    # never completes
+        self.page.render_dir_var.set(self.render_dir)
+        self.page._on_render()
+        self.wait_for(lambda: "40%" in self.page.result_label.cget("text"), 20, "progress to reach 40%")
+        self.assertTrue(self.page.render_progress.winfo_ismapped())
+        self.assertTrue(self.page.cancel_render_btn.winfo_ismapped())
+        self.assertEqual(str(self.page.render_btn.cget("state")), "disabled", "no second render while one runs")
+        self.assertEqual(str(self.page.create_btn.cget("state")), "disabled")
+        self.assertEqual(str(self.page.browse_btn.cget("state")), "disabled")
+        self.page.cancel_render_btn.invoke()
+        self.wait_for(lambda: not self.page._rendering, 20, "the render to stop")
+        self.pump(0.2)
+        self.assertIn("cancelled", self.page.result_label.cget("text"))
+        self.assertEqual(self.project.stopped, 1)
+        self.assertFalse(self.page.cancel_render_btn.winfo_ismapped())
+        self.assertFalse(self.page.show_folder_btn.winfo_ismapped())
+
+    def test_a_second_render_press_while_one_runs_is_ignored(self):
+        self.load()
+        self.find()
+        self.project.status_script = [("Rendering", 10)]
+        self.page.render_dir_var.set(self.render_dir)
+        self.page._on_render()
+        self.page._on_render()
+        self.wait_for(lambda: "10%" in self.page.result_label.cget("text"), 20, "the render to start")
+        self.page._render_cancel.set()
+        self.wait_for(lambda: not self.page._rendering, 20, "the render to stop")
+        self.assertEqual(self.project.render_calls, ["add", "start"])
+
+    def test_resolve_not_running_gives_the_reason(self):
+        self.load()
+        self.find()
+
+        def not_running():
+            raise ResolveConnectionError("DaVinci Resolve does not appear to be running.")
+
+        with mock.patch.object(self.edit_page_module, "get_resolve", not_running):
+            self.render()
+        self.assertIn("Could not render the video", self.page.result_label.cget("text"))
+        self.assertIn("does not appear to be running", self.page.result_label.cget("text"))
+        self.assertFalse(self.page._rendering)
+
+    def test_a_failed_render_says_so_and_offers_nothing_to_open(self):
+        self.load()
+        self.find()
+        self.project.status_script = [("Rendering", 5), ("Failed", 5)]
+        self.render()
+        self.assertIn("failed", self.page.result_label.cget("text"))
+        self.assertFalse(self.page.show_folder_btn.winfo_ismapped())
+
+    def test_a_folder_that_cannot_be_used_is_explained(self):
+        self.load()
+        self.find()
+        blocker = os.path.join(self.state_dir, "afile")
+        helpers.write_text(blocker, "x")
+        self.page.render_dir_var.set(os.path.join(blocker, "inside"))     # a folder "inside" a file
+        self.page._on_render()
+        self.wait_for(lambda: not self.page._rendering, 20, "the failure")
+        self.pump(0.2)
+        self.assertIn("Could not use the folder", self.page.result_label.cget("text"))
+
+    def test_a_timeline_built_with_the_wrong_number_of_clips_is_not_rendered(self):
+        self.load()
+        self.find()
+        original = self.pool._build
+        self.pool._build = lambda infos, name="built": original(infos[:-1] if len(infos) > 1 else [], name)
+        self.page.render_dir_var.set(self.render_dir)
+        self.page._on_render()
+        self.wait_for(lambda: not self.page._rendering, 20, "the refusal")
+        self.pump(0.2)
+        self.assertIn("was not rendered", self.page.result_label.cget("text"))
+        self.assertEqual(self.project.render_calls, [])
+
+    def test_show_in_folder_opens_the_folder_holding_the_video(self):
+        self.load()
+        self.find()
+        self.render()
+        self.page._on_show_folder()
+        self.assertEqual(self.opened, [self.render_dir])
+
+    def test_a_new_plan_clears_the_old_render_result(self):
+        self.load()
+        self.find()
+        self.render()
+        self.assertTrue(self.page.show_folder_btn.winfo_ismapped())
+        self.app.events = self.app.events + [kill(3, 58, 59)]
+        self.app.show_page("WORKFLOW")
+        self.app.show_page("EDIT")
+        self.pump(0.2)
+        self.assertFalse(self.page.show_folder_btn.winfo_ismapped())
+        self.assertEqual(self.page.result_label.cget("text"), "")
+
+    def test_nothing_about_the_original_video_changes_when_rendering(self):
+        self.load()
+        before = os.path.getsize(self.video), os.path.getmtime(self.video)
+        self.find()
+        self.render()
+        self.assertEqual((os.path.getsize(self.video), os.path.getmtime(self.video)), before)
+
+    def test_file_sizes_read_naturally(self):
+        from ui.pages.edit_page import file_size
+        self.assertEqual(file_size(0), "0 B")
+        self.assertEqual(file_size(1536), "1.5 KB")
+        self.assertEqual(file_size(5 * 1024 ** 2), "5.0 MB")
+        self.assertEqual(file_size(3 * 1024 ** 3), "3.0 GB")
+        self.assertEqual(file_size(5000 * 1024 ** 3), "5000.0 GB")
 
 
 if __name__ == "__main__":

@@ -23,10 +23,14 @@ them all immediately -- pages are never rebuilt to turn anything on or off.
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
-from typing import Callable, Optional, Union
+from typing import Callable, Dict, Optional, Union
 
 import customtkinter as ctk
+
+from data.config import APP_DIR
+from data.safe_io import atomic_write_json, read_json_dict
 
 REFERENCE_CODES_SECONDS = 2 * 60 * 60   # the REF CODES switch turns itself off after this long
 
@@ -39,7 +43,60 @@ _COPIED_REVERT_MS = 900
 _STACK_STEP_PX = 13   # vertical spacing when several corner chips share one parent
 
 _registry = []  # every DevRef ever built, so refresh_all() can walk them
-_ref_counter = 0  # global, sequential -- matches page-build order, so refs read low-to-high top to bottom
+
+# Each element gets a short number that never changes: the first time an element's code is drawn it takes the next
+# free number, and the pair is remembered in reference_codes.json (next to config.json). Rebuilding a panel, or
+# adding new elements later, never renumbers anything -- so a code you paste back always means the same element.
+# Look a number up by opening that file: keys are "kind:IDENTIFIER" (e.g. "button:SELECT_VIDEO").
+TABLE_PATH = os.path.join(APP_DIR, "reference_codes.json")
+_table: Optional[Dict[str, int]] = None
+_table_dirty = False
+
+
+def _load_table() -> Dict[str, int]:
+    global _table
+    if _table is None:
+        raw = read_json_dict(TABLE_PATH).get("codes", {})
+        _table = {}
+        taken = set()
+        for key, number in (raw.items() if isinstance(raw, dict) else []):
+            if isinstance(key, str) and isinstance(number, int) and not isinstance(number, bool) and number > 0 \
+                    and number not in taken:
+                _table[key] = number
+                taken.add(number)
+    return _table
+
+
+def code_for(key: str) -> int:
+    """The permanent number for `key` ("kind:IDENTIFIER"); new keys take the next never-used number."""
+    global _table_dirty
+    table = _load_table()
+    if key not in table:
+        table[key] = max(table.values(), default=0) + 1
+        _table_dirty = True
+    return table[key]
+
+
+def flush_codes() -> None:
+    """Writes any newly assigned numbers to reference_codes.json (best effort: a read-only folder just means
+    the numbers are re-derived next time)."""
+    global _table_dirty
+    if not _table_dirty or _table is None:
+        return
+    _table_dirty = False
+    try:
+        atomic_write_json(TABLE_PATH, {
+            "note": "Permanent short numbers for the REF CODES chips: key = kind:IDENTIFIER. Never edit or reuse a number.",
+            "codes": dict(sorted(_table.items(), key=lambda item: item[1])),
+        })
+    except OSError:
+        pass
+
+
+def reset_code_table() -> None:
+    """Forget the in-memory table so it is re-read from TABLE_PATH (tests point TABLE_PATH somewhere temporary)."""
+    global _table, _table_dirty
+    _table, _table_dirty = None, False
 
 
 def is_enabled(app) -> bool:
@@ -91,12 +148,6 @@ def shade_for(backdrop, strength: float = 1.0) -> str:
     return _blend(rgb, 255, min(0.95, 0.38 * strength))
 
 
-def _next_ref_number() -> int:
-    global _ref_counter
-    _ref_counter += 1
-    return _ref_counter
-
-
 # ------------------------------------------------------------------
 # Structured info builders -- DevRef prepends "REF: NN" ahead of whatever these produce.
 # ------------------------------------------------------------------
@@ -130,8 +181,9 @@ def error_text(identifier: str, page: str, **extra) -> str:
 # ------------------------------------------------------------------
 class DevRef(ctk.CTkLabel):
     """A tiny, shaded, clickable/hoverable reference chip -- [07], or [E12] for an error ref.
+    Clicking copies only the short number plus a trailing space ("07 "); hovering shows what it points at.
     `info_text` may be a plain string or a zero-arg callable, so a chip attached to a live value
-    always shows/copies the up-to-date text, computed fresh on every hover and every click.
+    always shows the up-to-date text, computed fresh on every hover.
 
     Overlay chips (the default) are positioned with Tk's `place`, relative to `anchor`, and never
     take layout space. `placement` is the place() options for where they sit; diagnostic chips
@@ -139,9 +191,10 @@ class DevRef(ctk.CTkLabel):
 
     def __init__(
         self, parent, colors: dict, kind: str, info_text: Union[str, Callable[[], str]],
-        overlay: bool = True, placement: Optional[dict] = None, backdrop=None,
+        overlay: bool = True, placement: Optional[dict] = None, backdrop=None, identifier: str = "",
     ):
-        self.ref_number = _next_ref_number()
+        self.key = f"{kind}:{identifier}"
+        self.ref_number = code_for(self.key)
         self.overlay = overlay
         self.kind = kind
         self.anchor_widget = None      # what the code is attached to (None = a corner of its parent)
@@ -168,6 +221,8 @@ class DevRef(ctk.CTkLabel):
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
         _registry.append(self)
+        if _table_dirty:
+            self.after(400, flush_codes)
 
     def set_visible(self, visible: bool, pack_opts: Optional[dict] = None) -> None:
         if self.overlay:
@@ -236,8 +291,13 @@ class DevRef(ctk.CTkLabel):
         ref_line = f"REF: E{self.ref_number}" if self._is_error else f"REF: {self.ref_number:02d}"
         return f"{ref_line}\n{body}"
 
+    @property
+    def copy_text(self) -> str:
+        """What a click copies: just the short number, then a space (so what you type next starts clean)."""
+        return (f"E{self.ref_number}" if self._is_error else f"{self.ref_number:02d}") + " "
+
     def _on_click(self, event=None) -> None:
-        text = self._resolve_info_text()
+        text = self.copy_text
         try:
             top = self.winfo_toplevel()
             top.clipboard_clear()
@@ -317,7 +377,9 @@ def _anchored_placement(anchor, side: str) -> dict:
     return dict(in_=anchor, relx=1.0, rely=0.5, x=5, anchor="w")  # "right"
 
 
-def _make(parent, app, colors, kind, info_text, pack_opts, overlay=True, anchor=None, side=None) -> DevRef:
+def _make(
+    parent, app, colors, kind, info_text, pack_opts, overlay=True, anchor=None, side=None, identifier="",
+) -> DevRef:
     placement = None
     sits_on_anchor = None   # the widget whose fill the chip lies over (only when it is drawn on top of it)
     if overlay:
@@ -330,7 +392,7 @@ def _make(parent, app, colors, kind, info_text, pack_opts, overlay=True, anchor=
                 sits_on_anchor = anchor
     ref = DevRef(
         parent, colors, kind, info_text, overlay=overlay, placement=placement,
-        backdrop=backdrop_colour(sits_on_anchor, parent) if overlay else None,
+        backdrop=backdrop_colour(sits_on_anchor, parent) if overlay else None, identifier=identifier,
     )
     ref.anchor_widget = anchor
     ref.backdrop_anchor = sits_on_anchor
@@ -348,6 +410,9 @@ def backdrop_colour(anchor, parent):
                 colour = widget.cget("fg_color")
             except Exception:
                 colour = None
+            if isinstance(colour, (tuple, list)) and colour:
+                # a theme-default fill is a (light, dark) pair: take the half for the current appearance
+                colour = colour[1] if len(colour) > 1 and ctk.get_appearance_mode() == "Dark" else colour[0]
             if colour and colour != "transparent":
                 return colour
             widget = getattr(widget, "master", None)
@@ -355,7 +420,10 @@ def backdrop_colour(anchor, parent):
 
 
 def page_label(parent, app, colors, identifier: str, pack_opts: Optional[dict] = None, anchor=None) -> DevRef:
-    return _make(parent, app, colors, "page", lambda: page_text(identifier), pack_opts or {"anchor": "w"}, anchor=anchor)
+    return _make(
+        parent, app, colors, "page", lambda: page_text(identifier), pack_opts or {"anchor": "w"}, anchor=anchor,
+        identifier=identifier,
+    )
 
 
 def section_label(
@@ -366,7 +434,7 @@ def section_label(
     one it takes the next free slot in the top-right corner of `parent`."""
     return _make(
         parent, app, colors, "section", lambda: section_text(identifier, page), pack_opts or {"anchor": "w"},
-        anchor=anchor, side=side,
+        anchor=anchor, side=side, identifier=identifier,
     )
 
 
@@ -383,6 +451,7 @@ def field_label(
 
     return _make(
         parent, app, colors, "field", info, pack_opts or {"anchor": "w"}, overlay=overlay, anchor=anchor, side=side,
+        identifier=identifier,
     )
 
 
@@ -395,7 +464,7 @@ def readout_label(parent, app, colors, identifier: str, value_getter, pack_opts:
 def error_label(parent, app, colors, identifier: str, page: str, pack_opts: Optional[dict] = None, anchor=None, **extra) -> DevRef:
     return _make(
         parent, app, colors, "error", lambda: error_text(identifier, page, **extra), pack_opts or {"anchor": "w"},
-        anchor=anchor,
+        anchor=anchor, identifier=identifier,
     )
 
 
@@ -412,9 +481,14 @@ def dev_button(
     container.pack(**(pack_opts if pack_opts is not None else {"side": "left"}))
     button = ctk.CTkButton(container, **button_kwargs)
     button.pack(side="left", **(button_pack_opts or {}))
-    _make(container, app, colors, "button", lambda: button_text(identifier, page, section), None, anchor=button)
+    _make(
+        container, app, colors, "button", lambda: button_text(identifier, page, section), None, anchor=button,
+        identifier=identifier,
+    )
     return button
 
 
 def tab_label(parent, app, colors, identifier: str, anchor, pack_opts: Optional[dict] = None) -> DevRef:
-    return _make(parent, app, colors, "tab", lambda: tab_text(identifier), pack_opts, anchor=anchor)
+    return _make(
+        parent, app, colors, "tab", lambda: tab_text(identifier), pack_opts, anchor=anchor, identifier=identifier,
+    )

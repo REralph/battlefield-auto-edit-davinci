@@ -26,28 +26,40 @@ import time
 import customtkinter as ctk
 
 import ui.devtools as devtools
+import ui.dialogs as dialogs
 from resolve.resolve_controller import (
     ConnectionStepResult, FullDiagnostic, ResolveStatus, check_connection_status, create_test_bookmark,
     run_full_diagnostic,
 )
-from ui.workflow_dialogs import show_resolve_help
 
 _STATUS_POLL_INTERVAL_MS = 20_000
 
 
+RESOLVE_HELP = (
+    "BF5 Edit Tool cannot currently talk to DaVinci Resolve. To reconnect: 1. Open DaVinci Resolve. "
+    "2. Open the project containing your gameplay. 3. Open or select the timeline you want to edit. "
+    "4. Make sure Resolve's scripting connection is on (Preferences > System > General > External scripting using: "
+    "Local; the free edition has no scripting). 5. Come back here and press RECONNECT."
+)
+
+
 class ResolvePage(ctk.CTkFrame):
-    def __init__(self, master, app, colors: dict, standalone: bool = True):
+    def __init__(self, master, app, colors: dict, standalone: bool = True, compact: bool = False):
         # Embedded in a WORKFLOW stage card -> transparent, so it blends into the card instead of
         # painting a darker page-coloured rectangle over it.
         super().__init__(master, fg_color=colors["bg"] if standalone else "transparent")
         self.app = app
         self.colors = colors
         self.standalone = standalone
+        self.compact = compact          # True on BOOKMARKING: no connection panel, a small status button instead
         self._last_diag = None
         self._diag_header = None
         self._debug_lines = ["No diagnostic has been run yet."]
         self._sending = False
         self._status_check_running = False
+        self.status_button = None
+        self._connected = False
+        self._connecting = False
         self._build()
         self._refresh_status_async()
         self._schedule_background_poll()
@@ -80,7 +92,8 @@ class ResolvePage(ctk.CTkFrame):
     # ------------------------------------------------------------------
     def _build_connection_status(self, parent, colors: dict) -> None:
         status_panel = ctk.CTkFrame(parent, fg_color=colors["panel"], corner_radius=10)
-        status_panel.pack(fill="x", pady=(0, 20))
+        if not self.compact:      # compact: the little status button in the page's top bar replaces this panel
+            status_panel.pack(fill="x", pady=(0, 20))
         devtools.section_label(
             status_panel, self.app, colors, "CONNECTION_STATUS", "RESOLVE",
             pack_opts={"anchor": "w", "padx": 20, "pady": (14, 0)},
@@ -103,7 +116,7 @@ class ResolvePage(ctk.CTkFrame):
         )
         self.info_icon.pack(side="left", padx=(12, 0))
         self.info_icon.bind(
-            "<Button-1>", lambda e: show_resolve_help(self.app.root, colors, on_reconnect=self._on_reconnect)
+            "<Button-1>", lambda e: dialogs.show_info(self.app.root, colors, 'What does "Resolve Not Connected" mean?', RESOLVE_HELP)
         )
 
         self.connection_detail_label = ctk.CTkLabel(
@@ -259,27 +272,25 @@ class ResolvePage(ctk.CTkFrame):
         ).pack(anchor="w")
 
     def _show_send_errors(self, result) -> None:
-        dialog = ctk.CTkToplevel(self.app.root)
-        dialog.title("Marker Errors")
-        dialog.configure(fg_color=self.colors["bg"])
-        dialog.resizable(False, False)
-        dialog.transient(self.app.root)
-        dialog.grab_set()
+        """VIEW ERRORS: lists the markers that could not be created right under the buttons (no pop-up);
+        pressing it again hides the list."""
+        existing = getattr(self, "_send_errors_frame", None)
+        if existing is not None and existing.winfo_exists():
+            existing.destroy()
+            self._send_errors_frame = None
+            return
+        frame = ctk.CTkFrame(self.send_markers_frame, fg_color=self.colors["panel_alt"], corner_radius=8)
+        frame.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(
-            dialog, text="MARKERS THAT COULD NOT BE CREATED", font=("Segoe UI", 14, "bold"),
-            text_color=self.colors["danger"],
-        ).pack(padx=20, pady=(20, 10), anchor="w")
-        scroll = ctk.CTkScrollableFrame(dialog, fg_color=self.colors["panel_alt"], corner_radius=8, width=380, height=200)
-        scroll.pack(padx=20, pady=(0, 16))
+            frame, text="MARKERS THAT COULD NOT BE CREATED", font=("Segoe UI", 13, "bold"), text_color=self.colors["danger"],
+        ).pack(anchor="w", padx=12, pady=(10, 4))
         for event, frame_id in result.failed_events:
             ctk.CTkLabel(
-                scroll, text=f"Event #{event.event_number} — {event.hms_display} (frame {frame_id})",
+                frame, text=f"Event #{event.event_number} \u2014 {event.hms_display} (frame {frame_id})",
                 text_color=self.colors["text_primary"], anchor="w",
-            ).pack(fill="x", pady=2, padx=6)
-        ctk.CTkButton(
-            dialog, text="Close", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
-            command=dialog.destroy,
-        ).pack(pady=(0, 20))
+            ).pack(fill="x", padx=12, pady=1)
+        ctk.CTkFrame(frame, height=8, fg_color="transparent").pack()
+        self._send_errors_frame = frame
 
     # ------------------------------------------------------------------
     def refresh(self) -> None:
@@ -325,6 +336,8 @@ class ResolvePage(ctk.CTkFrame):
     def _apply_status(self, status) -> None:
         if not self.winfo_exists():
             return
+        self._connected = bool(status.connected)
+        self._refresh_status_button()
         color = self.colors["success"] if status.connected else self.colors["danger"]
         self.dot.configure(text=("●" if status.connected else "○"), text_color=color)
         self.status_label.configure(
@@ -356,7 +369,42 @@ class ResolvePage(ctk.CTkFrame):
     # RECONNECT -- a real, full connection attempt with live per-stage progress (Developer
     # Mode shows every stage; the default view just sees the final status update)
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # The little status button (BOOKMARKING's top bar): shows connected / not connected, click to reconnect
+    # ------------------------------------------------------------------
+    def build_status_button(self, parent):
+        """A small button for `parent` (the page's top bar): '● Resolve connected' or '○ Resolve not connected --
+        click to reconnect'. Clicking it runs the same full reconnect attempt as the old RECONNECT button."""
+        self.status_button = devtools.dev_button(
+            parent, self.app, self.colors, "RESOLVE_STATUS", "BOOKMARKING", "TOP_BAR",
+            text="\u25cb  Resolve: checking...", height=32, corner_radius=8, font=("Segoe UI", 12),
+            fg_color=self.colors["panel_alt"], hover_color=self.colors["border"], text_color=self.colors["text_secondary"],
+            command=self._on_status_button, pack_opts={"side": "right", "padx": (0, 10)},
+        )
+        self._refresh_status_button()
+        return self.status_button
+
+    def _refresh_status_button(self) -> None:
+        button = self.status_button
+        if button is None:
+            return
+        try:
+            if self._connecting:
+                button.configure(text="\u25cb  Connecting...", text_color=self.colors["text_secondary"])
+            elif self._connected:
+                button.configure(text="\u25cf  Resolve connected", text_color=self.colors["success"])
+            else:
+                button.configure(text="\u25cb  Resolve not connected \u2014 click to reconnect", text_color=self.colors["danger"])
+        except Exception:  # noqa: BLE001 - the window is closing
+            pass
+
+    def _on_status_button(self) -> None:
+        if not self._connecting:
+            self._on_reconnect()
+
     def _on_reconnect(self) -> None:
+        self._connecting = True
+        self._refresh_status_button()
         self.reconnect_btn.configure(text="CONNECTING...", state="disabled")
         self.test_bookmark_btn.configure(state="disabled")
         self.bookmark_result_label.configure(text="")
@@ -391,6 +439,16 @@ class ResolvePage(ctk.CTkFrame):
 
     def _on_reconnect_done(self, diag) -> None:
         self._last_diag = diag
+        self._connecting = False
+        self._connected = bool(diag.connected)
+        self._refresh_status_button()
+        failure_note = diag.first_failure
+        if self.compact and failure_note is not None:
+            dialogs.show_error(
+                self.app.root, self.colors, "RESOLVE NOT CONNECTED",
+                f"{failure_note.label}: {failure_note.detail}" if failure_note.detail else failure_note.label,
+                what_to_do="Open DaVinci Resolve with your project and timeline, then click the button again.",
+            )
         self.reconnect_btn.configure(text="RECONNECT", state="normal")
         self.test_bookmark_btn.configure(state=("normal" if diag.connected else "disabled"))
 
@@ -493,7 +551,7 @@ class ResolvePage(ctk.CTkFrame):
         # widget's earlier position, so a widget whose first real pack() happens later (only
         # once Developer Mode is switched on) would land after whatever real panels get built
         # in the meantime instead of staying here, right after SEND MARKERS.
-        self.debug_panel_container = ctk.CTkFrame(parent, fg_color="transparent")
+        self.debug_panel_container = ctk.CTkFrame(parent, fg_color="transparent", height=0)   # empty unless Developer Mode is on
         self.debug_panel_container.pack(fill="x")
         self.debug_panel = ctk.CTkFrame(self.debug_panel_container, fg_color="transparent")
 

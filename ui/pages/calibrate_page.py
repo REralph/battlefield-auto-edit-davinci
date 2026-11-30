@@ -59,6 +59,7 @@ from PIL import Image, ImageTk
 import customtkinter as ctk
 
 import core.calibration_store as calibration_store
+from core import app_log
 import ui.devtools as devtools
 import ui.dialogs as dialogs
 from core.session import AppSession, ReferenceImage, build_colour_reference_set, scaled_region
@@ -70,6 +71,7 @@ from detectors.skull_detector import (
     crop_to_content, expand_to_search_region, locate_reference_in_frame, mode_confidence_breakdown,
 )
 from resolve.resolve_controller import compute_marker_timestamp
+from ui.bookmark_timeline import BookmarkTimeline
 from ui.video_scrubber import VideoScrubber
 from video.video_probe import VideoOpenError, probe_video
 from video.video_scanner import _apply_region
@@ -272,10 +274,12 @@ class CollapsibleSection(ctk.CTkFrame):
 
 # ----------------------------------------------------------------------
 class CalibratePage(ctk.CTkFrame):
-    def __init__(self, master, app, colors: dict):
-        super().__init__(master, fg_color=colors["bg"])
+    def __init__(self, master, app, colors: dict, standalone: bool = True):
+        # Embedded in WORKFLOW's calibration block -> transparent, no page title, no scroll area of its own.
+        super().__init__(master, fg_color=colors["bg"] if standalone else "transparent")
         self.app = app
         self.colors = colors
+        self.standalone = standalone
 
         # A separate, throwaway AppSession purely for previewing the currently-selected library
         # clip -- deliberately NOT self.app.session (the real gameplay video), so calibration
@@ -303,15 +307,28 @@ class CalibratePage(ctk.CTkFrame):
 
     # ------------------------------------------------------------------
     def _build(self) -> None:
-        ctk.CTkLabel(
-            self, text="CALIBRATE", font=("Segoe UI", 22, "bold"), text_color=self.colors["text_primary"]
-        ).pack(anchor="w", padx=28, pady=(24, 4))
+        if self.standalone:
+            title_row = ctk.CTkFrame(self, fg_color="transparent")
+            title_row.pack(fill="x", padx=28, pady=(22, 4))
+            devtools.dev_button(
+                title_row, self.app, self.colors, "BACK_TO_BOOKMARKING", "CALIBRATE", "TITLE",
+                text="\u2190  BACK", width=90, height=30, fg_color=self.colors["panel_alt"],
+                hover_color=self.colors["border"], text_color=self.colors["text_primary"],
+                command=lambda: self.app.show_page("BOOKMARKING"), pack_opts={"side": "left", "padx": (0, 14)},
+            )
+            ctk.CTkLabel(
+                title_row, text="CALIBRATION", font=("Segoe UI", 22, "bold"), text_color=self.colors["text_primary"]
+            ).pack(side="left")
         devtools.page_label(self, self.app, self.colors, "CALIBRATE")
 
         self._build_bookmark_adjustment_bar()
 
-        body = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=20, pady=(10, 10))
+        if self.standalone:
+            body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+            body.pack(fill="both", expand=True, padx=20, pady=(10, 10))
+        else:
+            body = ctk.CTkFrame(self, fg_color="transparent")
+            body.pack(fill="x", pady=(10, 0))
 
         self._build_reference_section(body)
         self._build_footage_section(body)
@@ -369,7 +386,7 @@ class CalibratePage(ctk.CTkFrame):
     def _build_bookmark_adjustment_bar(self) -> None:
         colors = self.colors
         panel = ctk.CTkFrame(self, fg_color=colors["panel"], corner_radius=10)
-        panel.pack(fill="x", padx=28, pady=(0, 12))
+        panel.pack(fill="x", padx=28 if self.standalone else 0, pady=(0, 12))
         devtools.section_label(
             panel, self.app, colors, "BOOKMARK_TIME_ADJUSTMENT", "CALIBRATE",
             pack_opts={"anchor": "w", "padx": 16, "pady": (12, 0)},
@@ -875,7 +892,7 @@ class CalibratePage(ctk.CTkFrame):
     # 3. SEARCH AREA
     # ==================================================================
     def _build_search_area_section(self, parent) -> None:
-        section = CollapsibleSection(parent, self.colors, "SEARCH AREA", self._on_section_toggle)
+        section = CollapsibleSection(parent, self.colors, "SEARCH AREA & BOOKMARK TIMING", self._on_section_toggle)
         self.search_area_section = self._register_section(section)
         devtools.section_label(section.body, self.app, self.colors, "SEARCH_AREA", "CALIBRATE", pack_opts={"anchor": "w"})
 
@@ -889,15 +906,20 @@ class CalibratePage(ctk.CTkFrame):
         )
         self.preview_clip_menu.pack(side="left", padx=(8, 0))
 
-        self.no_footage_frame = ctk.CTkFrame(section.body, fg_color=self.colors["panel_alt"], corner_radius=10)
+        # Everything that shows the clip lives in one holder that is packed once, right here, so its place in the
+        # section never moves however its parts are shown and hidden. (height=0: an empty CTkFrame is 200 px tall.)
+        self.viewer_holder = ctk.CTkFrame(section.body, fg_color="transparent", height=0)
+        self.viewer_holder.pack(fill="x")
+        self.no_footage_frame = ctk.CTkFrame(self.viewer_holder, fg_color=self.colors["panel_alt"], corner_radius=10)
         ctk.CTkLabel(
             self.no_footage_frame, text="Add a test video above to preview it here.", text_color=self.colors["text_secondary"]
         ).pack(pady=20)
 
         self.canvas = tk.Canvas(
-            section.body, width=MAX_CANVAS_WIDTH, height=MAX_CANVAS_HEIGHT, bg=self.colors["panel_alt"], highlightthickness=0,
+            self.viewer_holder, width=MAX_CANVAS_WIDTH, height=MAX_CANVAS_HEIGHT, bg=self.colors["panel_alt"], highlightthickness=0,
         )
-        self.scrubber = VideoScrubber(section.body, self.colors, on_frame_changed=self._on_frame_changed)
+        self.scrubber = VideoScrubber(self.viewer_holder, self.colors, on_frame_changed=self._on_frame_changed)
+        self._build_bookmark_timing_block(self.viewer_holder)
 
         button_row = ctk.CTkFrame(section.body, fg_color="transparent")
         button_row.pack(fill="x", pady=(8, 4))
@@ -924,6 +946,82 @@ class CalibratePage(ctk.CTkFrame):
 
         self._update_footage_preview_visibility()
 
+    # ------------------------------------------------------------------
+    # BOOKMARK TIMING: where, relative to the skull, the bookmark should go
+    # ------------------------------------------------------------------
+    def _build_bookmark_timing_block(self, parent) -> None:
+        colors = self.colors
+        self.timing_block = ctk.CTkFrame(parent, fg_color="transparent", height=0)   # packed by _update_footage_preview_visibility
+        ctk.CTkLabel(
+            self.timing_block, text="BOOKMARK TIMING", font=("Segoe UI", 13, "bold"), text_color=colors["text_primary"]
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            self.timing_block,
+            text="Step through the clip above. Press SKULL APPEARS HERE on the frame the skull first shows (and SKULL GONE "
+            "HERE when it leaves), then drag the blue pin to where the bookmark should land -- before the skull, on it, or "
+            "after it. USE THIS TIMING saves that spot for every future bookmark.",
+            font=("Segoe UI", 11), text_color=colors["text_secondary"], wraplength=640, justify="left",
+        ).pack(anchor="w", pady=(2, 6))
+        row = ctk.CTkFrame(self.timing_block, fg_color="transparent")
+        row.pack(fill="x", pady=(0, 6))
+        devtools.dev_button(
+            row, self.app, colors, "MARK_SKULL_APPEARS", "CALIBRATE", "BOOKMARK_TIMING",
+            text="SKULL APPEARS HERE", fg_color=colors["panel_alt"], hover_color=colors["border"],
+            text_color=colors["success"], command=self._mark_skull_appears, pack_opts={"side": "left"},
+        )
+        devtools.dev_button(
+            row, self.app, colors, "MARK_SKULL_GONE", "CALIBRATE", "BOOKMARK_TIMING",
+            text="SKULL GONE HERE", fg_color=colors["panel_alt"], hover_color=colors["border"],
+            text_color=colors["danger"], command=self._mark_skull_gone, pack_opts={"side": "left", "padx": (8, 0)},
+        )
+        self.use_timing_btn = devtools.dev_button(
+            row, self.app, colors, "USE_BOOKMARK_TIMING", "CALIBRATE", "BOOKMARK_TIMING",
+            text="USE THIS TIMING", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            command=self._use_timeline_offset, pack_opts={"side": "left", "padx": (8, 0)},
+        )
+        self.bookmark_timeline = BookmarkTimeline(self.timing_block, colors, on_change=self._on_timeline_changed)
+        self.bookmark_timeline.pack(fill="x")
+        self.timing_readout = ctk.CTkLabel(
+            self.timing_block, text=self.bookmark_timeline.describe(), font=("Segoe UI", 12),
+            text_color=colors["text_primary"], justify="left", anchor="w", wraplength=640,
+        )
+        self.timing_readout.pack(anchor="w", pady=(6, 0))
+
+    def _clip_seconds_now(self) -> Optional[float]:
+        """Where the test clip's scrubber is, in seconds (None with no clip loaded)."""
+        session = self.test_session
+        if not session.is_loaded or session.metadata is None or session.metadata.fps <= 0:
+            return None
+        return session.current_frame / session.metadata.fps
+
+    def _mark_skull_appears(self) -> None:
+        seconds = self._clip_seconds_now()
+        if seconds is None:
+            return
+        adjustment = self._parse_bookmark_adjustment()
+        self.bookmark_timeline.set_appears(seconds, default_offset=adjustment if adjustment is not None else 0.0)
+
+    def _mark_skull_gone(self) -> None:
+        seconds = self._clip_seconds_now()
+        if seconds is not None:
+            self.bookmark_timeline.set_gone(seconds)
+
+    def _use_timeline_offset(self) -> None:
+        offset = self.bookmark_timeline.offset_seconds
+        if offset is None:
+            self.timing_readout.configure(
+                text="Mark when the skull appears and place the pin first, then press USE THIS TIMING.",
+                text_color=self.colors["danger"],
+            )
+            return
+        self.bookmark_adjustment_var.set(f"{offset:g}")      # the same box at the top of the page: applies at once, saved with SAVE CALIBRATION
+        self.timing_readout.configure(
+            text=f"{self.bookmark_timeline.describe()}  Set. Press SAVE CALIBRATION to keep it.", text_color=self.colors["success"],
+        )
+
+    def _on_timeline_changed(self) -> None:
+        self.timing_readout.configure(text=self.bookmark_timeline.describe(), text_color=self.colors["text_primary"])
+
     def _load_preview_clip(self, filename: str) -> None:
         if not filename:
             return
@@ -939,23 +1037,31 @@ class CalibratePage(ctk.CTkFrame):
             )
             return
         self.scrubber.attach_session(self.test_session)
+        metadata = self.test_session.metadata
+        self.bookmark_timeline.set_clip(metadata.duration_seconds if metadata is not None else 0.0)
         self._update_footage_preview_visibility()
         self._render_canvas()
+        self._on_timeline_changed()
 
     def _update_footage_preview_visibility(self) -> None:
+        parts = (self.canvas, self.scrubber, self.timing_block)
         if not self.test_session.is_loaded:
+            for part in parts:
+                part.pack_forget()
             self.no_footage_frame.pack(fill="x", pady=(0, 6))
-            self.canvas.pack_forget()
-            self.scrubber.pack_forget()
             return
         self.no_footage_frame.pack_forget()
-        if self.canvas.winfo_manager() != "pack":
-            self.canvas.pack(pady=(0, 6))
-        self.scrubber.pack_forget()
+        for part in parts:                      # the holder holds nothing else, so re-packing keeps this order
+            part.pack_forget()
+        self.canvas.pack(pady=(0, 6))
         self.scrubber.pack(fill="x")
+        self.timing_block.pack(fill="x", pady=(10, 4))
 
     def _on_frame_changed(self, frame_number: int, frame_bgr) -> None:
         self._render_canvas()
+        metadata = self.test_session.metadata
+        if metadata is not None and metadata.fps > 0 and hasattr(self, "bookmark_timeline"):
+            self.bookmark_timeline.set_playhead(frame_number / metadata.fps)
 
     def _render_canvas(self) -> None:
         self.canvas.delete("all")
@@ -1601,5 +1707,6 @@ class CalibratePage(ctk.CTkFrame):
             return
         self._saved_adjustment = session.bookmark_adjustment_seconds
         self._update_unsaved_marker()
+        app_log.event("calibration.saved", references=len(session.reference_images))
         dialogs.show_info(self.app.root, self.colors, "Calibration Saved", "Calibration saved to the calibration/ folder.")
         self._refresh_all_statuses()

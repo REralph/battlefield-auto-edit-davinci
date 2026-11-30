@@ -1,4 +1,4 @@
-# BF5 Auto Marker: user guide
+# BF5 Edit Tool: user guide
 
 The detailed guide. For an overview, see the [README](../README.md).
 
@@ -6,31 +6,57 @@ The detailed guide. For an overview, see the [README](../README.md).
 
 1. **Open it** -- double-click **`run.bat`** (or a Desktop shortcut to it); it runs
    `.venv\Scripts\pythonw.exe main.py` with no console window.
-2. **Calibrate once** (CALIBRATE tab) -- upload a clean skull image per colour, add a short test clip or two, press
-   **AUTO-DETECT FROM TEST FOOTAGE**, then **SAVE CALIBRATION**. It is remembered for every future video.
-3. **Every recording** (WORKFLOW tab) -- drag the video in → **ANALYSE VIDEO** → with Resolve open on a timeline,
-   **SEND N MARKERS TO RESOLVE**.
-4. **Optional -- cut the dead air** (EDIT tab) -- **FIND DEAD AIR**, glance at the joins, then
-   **CREATE CUT TIMELINE IN RESOLVE**.
+2. **Set up the skull once** -- the quick way is **SKULL SETUP**, the drop-down at the top of BOOKMARKING (it opens by
+   itself while something is missing): **1 SKULL IMAGES** add a picture of the skull for every colour and look it can
+   have; **2 WHERE IT APPEARS** upload a screenshot and drag a box around where the skulls show up. It is remembered
+   for every future video. (The detailed way -- test clips, AUTO-DETECT, the timing pin -- is the **CALIBRATION** page:
+   the small **gear** at the top of BOOKMARKING; **BACK** returns.)
+3. **Every recording** -- **UPLOAD**: drag the video onto the big box (the app jumps to BOOKMARKING by itself).
+   **BOOKMARKING**: **START BOOKMARKING**, then with Resolve open on a timeline, **SEND N MARKERS TO RESOLVE**.
+4. **Optional -- cut the dead air** (**EDITING**) -- **FIND DEAD AIR**, glance at the joins, **ACCEPT THESE CUTS**,
+   then **CREATE CUT TIMELINE IN RESOLVE** and/or **RENDER VIDEO FILE**.
 
 ## The app at a glance
 
-Four tabs in the nav bar; the everyday path is one page:
+Four tabs along the top (the look follows the YouTube Short Scheduler: dark, red accents, a segmented tab bar), in the
+order you use them. There is also a **CALIBRATION** page that is not a tab -- you reach it with the gear on BOOKMARKING.
 
 ```
-WORKFLOW:   01 VIDEO  →  02 ANALYSIS  →  03 RESOLVE
+UPLOAD  →  BOOKMARKING  →  EDITING  →  SETTINGS          (CALIBRATION: gear on BOOKMARKING, BACK to return)
 ```
 
-| Tab | What it does |
+| Where | What it does |
 |---|---|
-| **WORKFLOW** | **01 VIDEO**: drag a recording in (or SELECT VIDEO). **02 ANALYSIS**: ANALYSE VIDEO shows progress, a live preview of the latest detection and a MARKERS FOUND counter; when it finishes, REVIEW MARKERS opens PREVIEW and SEND TO RESOLVE sends. **03 RESOLVE**: connection status, "Markers ready: N" and one **SEND N MARKERS TO RESOLVE** button. |
-| **EDIT** | Cut the dead air out between your kills: finds every long gap with no kill in it and builds a new, shorter timeline in Resolve, joined where the camera is doing the same thing on both sides. |
-| **CALIBRATE** | Teach the app what the skull looks like and where it appears (done once, remembered permanently), plus the bookmark time adjustment. |
+| **UPLOAD** | Nothing but one big drop box: drag a recording onto it (or click to SELECT VIDEO). As soon as the video has loaded the app takes you to BOOKMARKING. (If you are already on another tab when it finishes loading, you are left where you are.) |
+| **BOOKMARKING** | **SKULL SETUP** (drop-down at the top, see below). **START BOOKMARKING** shows progress, a live preview of the latest detection and a MARKERS FOUND counter; when it finishes, REVIEW MARKERS opens PREVIEW. The shaded **SEND N MARKERS TO RESOLVE** button puts them on your timeline. At the top: a small **gear** (opens CALIBRATION) and a small **Resolve status button** -- it shows whether Resolve is connected, and clicking it reconnects. |
+| **EDITING** | Cut the blank gaps out between your kills: finds every long gap with no kill in it, builds a new, shorter timeline in Resolve (and can render it to a video file), joined where the camera is doing the same thing on both sides. You accept the cuts before anything is built. |
 | **SETTINGS** | Detection confidence, frame sampling, multiple-skull detection, marker name/colour, calibration management, Developer Mode. |
+| **CALIBRATION** *(gear on BOOKMARKING)* | Teach the app what the skull looks like and where it appears -- done once, remembered permanently: skull images (any skull or colour you upload), 5-10 second test clips you can step through frame by frame, the search area, the **BOOKMARK TIMING** timeline (below), and the tests. |
 | **PREVIEW** *(via REVIEW MARKERS)* | Step through the detected events with box overlays and zoom, add a marker by hand, delete one. |
 
-The stage strip at the top of WORKFLOW only ever reflects real state (video loaded, analysis finished). The **REF CODES**
-switch at the top right of the window shows click-to-copy reference numbers (see "Reference codes" below).
+The nav bar only ever reflects real state (the current tab is lit; BOOKMARKING stays lit while you are on PREVIEW or
+CALIBRATION). The **REF CODES** switch at the top right of the window shows click-to-copy reference numbers (see
+"Reference codes" below).
+
+## SKULL SETUP: the quick way to teach it the skull
+
+A drop-down at the top of BOOKMARKING, in two steps (the two tabs inside it). It opens by itself while something is
+missing and stays shut once it is all set; its header says what is still needed ("2 skull images · needs a search box").
+It writes to the same permanent calibration the CALIBRATION page uses, so the two always agree.
+
+1. **SKULL IMAGES** -- **ADD SKULL IMAGES** (pick several at once): a picture for every colour and look the skull can
+   take -- white, gold, zoomed in, damaged. The more variations you show it, the fewer kills are missed. The background
+   is removed automatically and the real colour is kept. **REMOVE** takes one out.
+2. **WHERE IT APPEARS** -- **UPLOAD SCREENSHOT** (a game screenshot with a skull on screen), then **drag a box** around
+   where the skulls appear. From then on bookmarking only searches inside that box (a snug box = fewer misses and fewer
+   false hits), and the box is saved at once. The app also looks for your skull images inside the box and measures how
+   big the skull really is on screen, then fits every skull image to that size -- that is what makes a big, zoomed-in
+   picture usable. If it cannot find a skull in the box it says so (the box is still saved) and tells you which images
+   are still too big to match.
+
+Notes: use a screenshot at the same resolution as your recordings (the panel tells you when they differ); the skull
+images you add later are fitted to the size already learned; nothing here can be changed while bookmarking is running;
+changing the setup never saves a bookmark time adjustment you are still trying out on the CALIBRATION page.
 
 ## Calibration is permanent, not per-video
 
@@ -63,11 +89,28 @@ proportionally (and you're warned if the aspect ratio differs a lot).
 
 ### Bookmark time adjustment
 
-At the top of CALIBRATE: a signed number of seconds applied to **every** marker, **once**, when you send
+At the top of the CALIBRATION page: a signed number of seconds applied to **every** marker, **once**, when you send
 to Resolve. **Negative = earlier, positive = later, 0 = the exact detected moment** (the default). **TEST**
 shows what a value does to the currently previewed frame before you commit to a whole batch. It is saved
 with the calibration, so you only find the right value once. (Limit: ±600 s; anything that isn't a real
 number is rejected.)
+
+### BOOKMARK TIMING (placing the bookmark on the timeline)
+
+Instead of typing seconds you can place the bookmark by eye, in the **SEARCH AREA & BOOKMARK TIMING** section, under
+the test-clip viewer:
+
+1. Step the clip to the frame where the skull first shows and press **SKULL APPEARS HERE** (green **A** flag).
+2. Optionally step to where it has gone and press **SKULL GONE HERE** (red **G** flag); the readout then tells you how
+   long the skull is on screen.
+3. Drag the blue pin to where the bookmark should land -- before the skull, on it, or after it. The readout says, for
+   example, "Bookmark: 0.80 s before the skull appears (-0.80 s)".
+4. **USE THIS TIMING** copies that offset into the bookmark time adjustment box (applied at once); **SAVE CALIBRATION**
+   keeps it.
+
+The dotted line is the viewer's current frame. Marking a new clip clears the marks.
+
+*Not built yet:* several pins per kill, and saving the skull's start/end time as a search-area window.
 
 ## How detection works
 
@@ -137,9 +180,9 @@ write fails you get a clear message and the setting stays active for the session
 file never stops the app from starting (bad values fall back to defaults, numbers are clamped to the slider
 ranges).
 
-## EDIT: cutting the dead air
+## EDITING: cutting the dead air
 
-Needs a loaded video whose kills have been found (analyse it on WORKFLOW first). Nothing is changed in place: your
+Needs a loaded video whose kills have been found (press START BOOKMARKING on the BOOKMARKING tab first). Nothing is changed in place: your
 recording and your Resolve timeline are never touched -- the result is a **new timeline** beside the old one.
 
 ```
@@ -163,12 +206,25 @@ kill ........ long quiet gap ........ kill
    first frame after the cut, and **PLAY THE JOIN** to watch the second before and after the cut. The match % and the
    plain-words description ("turning left → turning left · match 91%") say how good the join is; a low number
    means no better pair of moments existed nearby -- untick it, or widen the search and press FIND DEAD AIR again.
-4. **CREATE CUT TIMELINE IN RESOLVE** builds `BF5 cut - <video name>` from the kept stretches (picture and sound
+   When you are happy, press **ACCEPT THESE CUTS**. Nothing is built or rendered until you do, and changing a cut or
+   searching again takes the acceptance back, so what gets built is always exactly what you reviewed.
+4. Once accepted, **CREATE CUT TIMELINE IN RESOLVE** builds `BF5 cut - <video name>` from the kept stretches (picture and sound
    together, via Resolve's own `CreateTimelineFromClips`; older Resolve builds use `CreateEmptyTimeline` +
    `AppendToTimeline`). The new timeline is **re-read afterwards** and the result says how many clips and how long it
    really is. **SAVE CUT LIST** writes `cut_list.csv` and `cut_plan.json` (what was removed, the kept frame ranges)
    beside the other result files, so the edit can also be rebuilt by hand. The recording must already be in Resolve's
    Media Pool (or on the timeline) so it can be found.
+5. **RENDER VIDEO FILE** renders the cut to a video file through Resolve's own render queue, so picture and sound come
+   out exactly as in the timeline. It builds the cut timeline first if it hasn't been built yet (or if you've changed
+   the cuts since), reuses it if it's still right, and saves into the folder shown in *Save the video in* (by default
+   the video's `..._BF5AutoMarker_Output` folder; BROWSE picks another). The file is **MP4 / H.264 at high quality**
+   when your Resolve offers it, otherwise whatever format the project is already set to render; the result line says
+   which. A progress bar follows the render and **CANCEL RENDER** stops it. A render never overwrites a file: if
+   `<video name> - cut.mp4` exists the new one is `... - cut (2).mp4`. When Resolve says it has finished, the app checks
+   the file is really there before reporting success, then offers **SHOW IN FOLDER**. Resolve does the encoding (this
+   machine has no separate encoder), so it must stay open until the render ends; you can keep using it meanwhile. Your
+   project's render format is put back afterwards, but its Deliver-page folder and file name now point at this render
+   (Resolve doesn't let a script read them back).
 
 The plan goes stale -- and the buttons switch off -- if the video or the kills change (a marker added or deleted in
 PREVIEW, a new analysis); press FIND DEAD AIR again. A long recording takes a little while: each gap's footage has to be
@@ -179,10 +235,9 @@ read to measure the camera (four gaps are examined at once, and CANCEL stops it)
 For telling Claude exactly what to change: flip **REF CODES** at the top right of the window and every page,
 section, tab, button and value gets a small faint number -- `[07]`, `[23]`, … -- drawn *over* the UI.
 
-* **Click a code to copy it.** What lands on the clipboard is the number plus where it is, e.g.
-  `REF: 23` / `BUTTON: UPLOAD_REFERENCE` / `PAGE: CALIBRATE` / `SECTION: SKULL_REFERENCE` (value codes also copy the
-  value as it is right then). Paste it with a note like "this section needs to change". Hover a code to see the
-  same text first.
+* **Click a code to copy it.** Only the short number is copied, followed by a space -- `23 ` -- so you can paste it
+  straight into a message and carry on typing ("23 needs a bigger button"). Hover a code to see what it points at
+  (page, section, button or value as it is right then).
 * **It never moves anything.** The codes are placed on top of the layout, not packed into it, so switching them on
   or off leaves every widget exactly where it was (a test measures this on every page).
 * **Shaded, not loud.** Each code is a muted shade of whatever it sits on -- soft grey on the dark panels, a darker
@@ -190,14 +245,47 @@ section, tab, button and value gets a small faint number -- `[07]`, `[23]`, … 
 * **It turns itself off after two hours.** The time left shows beside the switch (`1h 59m` … `<1m`). Switching it
   off and on again restarts the two hours. It is deliberately never saved, so the app always starts with it off.
 
-Numbers are handed out in the order the pages are built, so they can shift when the app changes; the copied text
-names the element too, so a pasted code stays unambiguous.
+**Numbers never change.** The first time an element's code is drawn it takes the next free number, and the pair is
+remembered in `reference_codes.json` beside `config.json` (keys look like `button:SELECT_VIDEO`). Rebuilding a
+panel, or adding new elements later, never renumbers anything, and a retired number is never reused -- so a code you
+paste back always means the same element. To see what a number is, open that file and find it; the part after the
+colon is the identifier to search for in the code.
+
+## Messages, errors and the log
+
+**No pop-ups.** Nothing in the app opens a window to tell you something -- there is no welcome screen, and errors,
+warnings and notes all appear in a banner just under the top bar, in the window you are already looking at. Errors
+stay until you press its ✕; warnings and notes fade after a while. Click the message to copy its full text. (The
+windows you open on purpose -- file pickers, ADD MARKER, MANAGE CALIBRATION -- are still windows. Destructive
+buttons such as RESET CALIBRATION ask for a second click on the button itself instead of a confirmation window.)
+
+**The log.** Everything that goes wrong is written to `app_log.txt` beside the app, on your computer only (it is
+git-ignored). It records three things:
+
+* **Errors** -- anything that fails, anywhere (a button, a background task, an unexpected crash), with the technical
+  details.
+* **Freezes** -- if the window stops responding for 3 seconds or more, the app records what it was busy doing at that
+  moment and later how long it was gone (`FREEZE: the window has not responded...` / `UI responsive again after
+  8.5 s`). Waiting on a file picker is not counted.
+* **How the app is used** -- one short line each time a video is loaded, an analysis runs or is cancelled, markers are
+  sent, calibration is opened or saved, an edit is planned, accepted, built or rendered, a setting changes, or a page
+  is opened. Nothing is sent anywhere.
+
+To read it as a summary rather than line by line:
+
+```bash
+.venv\Scripts\python.exe -m core.log_report
+```
+
+It lists the sessions (and any that did not end cleanly), the errors grouped with counts, the freezes and what they
+were stuck in, what you use and how often, and a short "worth a look" list. If you ask an assistant to improve the
+app, give it this summary: it shows what to fix and where the app could work better for the way you use it.
 
 ## Developer Mode (SETTINGS → Developer Mode)
 
 Off by default, purely additive, and separate from the reference codes: extra ANALYSIS fields (detection state,
 active-event start, rejected candidates and why, the strongest near-miss with its per-signal scores -- a strip of
-live-value chips you can click to copy), the reference profile of each calibration image, and on the RESOLVE stage the
+live-value chips you can click to copy), the reference profile of each calibration image, and on the BOOKMARKING page the
 granular connection diagnostics, **TEST BOOKMARK** and **RESOLVE DEBUG**.
 
 ## Project structure
@@ -208,7 +296,9 @@ BF5_Auto_Marker/
 ├── core/
 │   ├── session.py                 AppSession -- the one shared state object (video, calibration, events)
 │   ├── calibration_store.py       calibration/ persistence, validation, migrations from older layouts
-│   └── crash_log.py               size-capped crash_log.txt
+│   ├── skull_setup.py             SKULL SETUP logic: add skull images, learn the box + the skull's size from a screenshot
+│   ├── app_log.py                 the app log: errors, freezes (watchdog), usage events; size-capped app_log.txt
+│   └── log_report.py              summarises app_log.txt (python -m core.log_report)
 ├── video/
 │   ├── video_probe.py             metadata, frame extraction
 │   ├── video_scanner.py           the scan loop: region crop, detection, neighbour check, event grouping
@@ -231,11 +321,14 @@ BF5_Auto_Marker/
 ├── ui/
 │   ├── main_window.py             shell: nav, page switching, worker→UI queue, analysis/send controllers
 │   ├── window_perf.py             cheap resizing and monitor changes (see below)
-│   ├── pages/                     workflow_page (+ video/analyse/resolve stages), edit_page, calibrate_page,
-│   │                              preview_page, settings_page
+│   ├── app_icon.py                the window/taskbar icon (and the Windows taskbar identity)
+│   ├── skull_setup_panel.py       the SKULL SETUP drop-down on BOOKMARKING
+│   ├── pages/                     upload_page (+ video), bookmark_page (+ analyse/resolve), edit_page,
+│   │                              calibrate_page, preview_page, settings_page
 │   └── …                          scrubber, timelines, preview panels, dialogs; devtools.py = the reference-code chips
 ├── tests/                         the automated test suite (see below)
-├── assets/                        app icon (skull_template.png is a legacy file nothing loads)
+├── assets/                        app_icon.ico / .png (a faceted V + bookmark ribbon), make_icon.py redraws them;
+│                                  skull_template.png is a legacy file nothing loads
 ├── calibration/                   your calibration (created by the app)
 └── requirements.txt
 ```
@@ -267,11 +360,11 @@ It covers settings/persistence (incl. full-disk and damaged-file cases), calibra
 logic against a fake timeline, the event model and result files, reference profiles, the colour matcher, the
 combined detector, the whole scan loop on generated clips (one event per appearance, bookmark = start, flash
 rejected, dropouts tolerated, cancellation), and the real `MainWindow` end to end -- analysis through the real
-thread/queue, PREVIEW, sending, every failure path, the CALIBRATE page on synthetic test footage, the window
+thread/queue, PREVIEW, sending, every failure path, the calibration block on synthetic test footage, the window
 resize/monitor-change behaviour, and the REF CODES switch (appears/disappears, never moves a widget, copies the right
 text, two-hour auto-off).
 
-Safety: tests **never** touch your real `config.json`, `calibration/` or `crash_log.txt` (paths are redirected to a
+Safety: tests **never** touch your real `config.json`, `calibration/` or `app_log.txt` (paths are redirected to a
 temporary folder), never write result folders beside real videos, and never talk to a real Resolve (a fake
 timeline stands in).
 
@@ -287,24 +380,24 @@ timeline stands in).
 ## Not implemented (deliberate placeholder)
 
 * `apply_color_grade()` (`resolve/resolve_controller.py`) -- needs your specific PowerGrade or LUT. Not reachable from
-  the UI. (Cutting dead air, once a placeholder too, is the EDIT tab.)
+  the UI. (Cutting dead air, once a placeholder too, is the EDITING tab.)
 
 ## Troubleshooting
 
-**A skull isn't detected / too many false detections** -- check CALIBRATE: AUTO-DETECT FROM TEST FOOTAGE, then
-CALIBRATION TEST and TEST GOLD SKULL. In Developer Mode the ANALYSIS stage shows the strongest near-miss and the
+**A skull isn't detected / too many false detections** -- open CALIBRATION (the gear on BOOKMARKING): AUTO-DETECT FROM TEST FOOTAGE, then
+CALIBRATION TEST and TEST GOLD SKULL. In Developer Mode the BOOKMARKING page shows the strongest near-miss and the
 per-signal scores. Adjust Detection confidence in SETTINGS only as a last resort -- raising it too far drops the real
 skulls, lowering it brings back false markers.
 
-**Markers land slightly before/after the skull** -- set the bookmark time adjustment on CALIBRATE (use TEST), then
+**Markers land slightly before/after the skull** -- set the bookmark time adjustment in CALIBRATION (use TEST, or place the pin in BOOKMARK TIMING), then
 SAVE CALIBRATION.
 
 **Resolve won't connect** -- RECONNECT runs a real step-by-step attempt (Resolve running → API → instance → project →
 timeline → bookmark access) and says which stage failed. Developer Mode adds TEST BOOKMARK.
 
 **"Result files not saved"** -- the drive is full or the folder is read-only. The markers are unaffected; free some space
-and re-run if you want the files. (`crash_log.txt` is capped at 512 KB; the previous one is kept as
-`crash_log.previous.txt`.)
+and re-run if you want the files. (`app_log.txt` is capped at 1 MB; the previous one is kept as
+`app_log.previous.txt`. The old `crash_log.txt`, if you have one, is no longer written to and can be deleted.)
 
 **Analysis is slow** -- make sure a detection region is calibrated; a larger frame sampling number (every Nth frame) is
 faster.
@@ -333,12 +426,12 @@ faster.
   during development and Resolve through actual use -- not by the suite -- so after a Resolve update, or a game
   HUD/skin change, re-run **CALIBRATION TEST** and send a handful of markers before trusting a big batch.
 * EDIT's joins match camera motion and overall look; they cannot hide a change of place, and the sound is cut with
-  the picture (no cross-fade is added). Building the cut timeline was written against Resolve's own scripting
-  documentation and a fake Resolve in the tests; check the first real cut timeline you make.
+  the picture (no cross-fade is added). Building the cut timeline and rendering it were written against Resolve's own
+  scripting documentation and a fake Resolve in the tests; check the first real cut timeline and rendered file you make.
 * Resolve allows one marker per frame, so when two markers would share a frame the later one moves to the next free
   frame (you're told).
-* Reference codes are numbered in build order, so the numbers can change when the app changes (the copied text always
-  names the element as well).
+* Reference codes keep their number per install (`reference_codes.json`). If you delete that file the numbers are
+  handed out afresh, so a code copied earlier no longer matches.
 * There is no undo for "RESET CALIBRATION"; it asks first and removes the saved region, references and test footage.
 * `calibration/` (about 70 MB, mostly test footage), `config.json` and your footage are deliberately **not** in git
   (they are in `.gitignore`), so git does not back them up. Copy `calibration/` and `config.json` somewhere safe.

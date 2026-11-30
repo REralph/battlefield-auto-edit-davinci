@@ -21,6 +21,7 @@ import math
 import os
 import threading
 import tkinter as tk
+from tkinter import filedialog
 from typing import List, Optional
 
 import customtkinter as ctk
@@ -29,13 +30,14 @@ import numpy as np
 from PIL import Image
 
 import ui.devtools as devtools
+from core import app_log
 from data.config import (
     EDIT_KEEP_RANGE, EDIT_MIN_GAP_RANGE, EDIT_SEARCH_RANGE, save_config,
 )
-from data.export import get_output_dir
+from data.export import get_output_dir, output_dir_path
 from resolve.resolve_controller import (
-    ResolveConnectionError, ResolveCutError, create_cut_timeline, get_current_project, get_current_timeline,
-    get_resolve,
+    ResolveConnectionError, ResolveCutError, ResolveRenderError, create_cut_timeline, find_timeline_by_name,
+    get_current_project, get_current_timeline, get_resolve, render_timeline_to_file,
 )
 from ui.dialogs import InfoIcon
 from video.dead_air import (
@@ -56,6 +58,15 @@ def clock(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
+def file_size(num_bytes: int) -> str:
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
 def _to_image(frame_bgr: np.ndarray, width: int, height: int) -> ctk.CTkImage:
     """A BGR frame, fitted inside width x height (aspect kept), as a CTkImage."""
     scale = min(width / frame_bgr.shape[1], height / frame_bgr.shape[0])
@@ -66,16 +77,24 @@ def _to_image(frame_bgr: np.ndarray, width: int, height: int) -> ctk.CTkImage:
 
 
 class EditPage(ctk.CTkFrame):
-    def __init__(self, master, app, colors: dict):
-        super().__init__(master, fg_color=colors["bg"])
+    def __init__(self, master, app, colors: dict, standalone: bool = True):
+        # Embedded (standalone=False) -> transparent, no page title, no scroll area of its own.
+        super().__init__(master, fg_color=colors["bg"] if standalone else "transparent")
         self.app = app
         self.colors = colors
+        self.standalone = standalone
+        self._accepted = False            # the cuts must be accepted before the edit is built or rendered
 
         self.plan: Optional[CutPlan] = None
         self._plan_signature = None
         self._finding = False
         self._cancel = threading.Event()
         self._creating = False
+        self._rendering = False
+        self._render_cancel = threading.Event()
+        self._built_segments = None       # the kept footage the last cut timeline was built from ...
+        self._built_name = None           # ... and its name, so a render can reuse it while it is still right
+        self._last_default_dir = ""
         self._selected: Optional[Cut] = None
         self._preview_token = 0           # a newer selection makes an older, slower preview load stale
         self._play_job = None
@@ -85,6 +104,7 @@ class EditPage(ctk.CTkFrame):
         self._row_frames: dict = {}
         self._enabled_vars: dict = {}
         self._status_sticky = False       # a result/error message stays until the next search; hints never overwrite it
+        self._threads: List[threading.Thread] = []   # workers still running; shutdown() waits briefly for them
         self._build()
 
     # ------------------------------------------------------------------
@@ -92,18 +112,23 @@ class EditPage(ctk.CTkFrame):
     # ------------------------------------------------------------------
     def _build(self) -> None:
         colors = self.colors
-        ctk.CTkLabel(
-            self, text="EDIT", font=("Segoe UI", 22, "bold"), text_color=colors["text_primary"]
-        ).pack(anchor="w", padx=28, pady=(24, 0))
+        if self.standalone:
+            ctk.CTkLabel(
+                self, text="EDITING", font=("Segoe UI", 22, "bold"), text_color=colors["text_primary"]
+            ).pack(anchor="w", padx=28, pady=(24, 0))
         devtools.page_label(self, self.app, colors, "EDIT")
         ctk.CTkLabel(
             self, text="Cut the dead air between your kills and join the footage where the camera is doing the "
             "same thing on both sides.", font=("Segoe UI", 12), text_color=colors["text_secondary"],
             wraplength=900, justify="left",
-        ).pack(anchor="w", padx=28, pady=(0, 6))
+        ).pack(anchor="w", padx=28 if self.standalone else 0, pady=(0, 6))
 
-        self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        self.scroll.pack(fill="both", expand=True, padx=20, pady=(0, 10))
+        if self.standalone:
+            self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
+            self.scroll.pack(fill="both", expand=True, padx=20, pady=(0, 10))
+        else:
+            self.scroll = ctk.CTkFrame(self, fg_color="transparent")
+            self.scroll.pack(fill="x")
 
         self._build_settings_card()
         self._build_plan_card()
@@ -111,7 +136,7 @@ class EditPage(ctk.CTkFrame):
 
     def _card(self, title: str, ref_id: str) -> ctk.CTkFrame:
         card = ctk.CTkFrame(self.scroll, fg_color=self.colors["panel"], corner_radius=10)
-        card.pack(fill="x", padx=8, pady=(0, 12))
+        card.pack(fill="x", padx=8 if self.standalone else 0, pady=(0, 12))
         heading = ctk.CTkLabel(
             card, text=title, font=("Segoe UI", 14, "bold"), text_color=self.colors["text_primary"]
         )
@@ -217,17 +242,51 @@ class EditPage(ctk.CTkFrame):
             text_color=colors["text_primary"], height=28, command=self._on_play, pack_opts={"pady": (0, 10)},
         )
 
-        self.rows_frame = ctk.CTkFrame(card, fg_color="transparent")
-        self.rows_frame.pack(fill="x", padx=20, pady=(0, 14))
+        self.rows_frame = ctk.CTkFrame(card, fg_color="transparent", height=0)   # empty until a plan exists
+        self.rows_frame.pack(fill="x", padx=20, pady=(0, 8))
+
+        accept_row = ctk.CTkFrame(card, fg_color="transparent")
+        accept_row.pack(fill="x", padx=20, pady=(0, 14))
+        self.accept_btn = devtools.dev_button(
+            accept_row, self.app, colors, "ACCEPT_CUTS", "EDIT", "CUT_PLAN",
+            text="ACCEPT THESE CUTS", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_accept,
+            pack_opts={"side": "left"},
+        )
+        self.accept_label = ctk.CTkLabel(
+            accept_row, text="", text_color=colors["text_secondary"], anchor="w", justify="left", wraplength=640,
+        )
+        self.accept_label.pack(side="left", padx=(14, 0))
 
     def _build_create_card(self) -> None:
         colors = self.colors
         card = self._card("CREATE THE EDIT", "CREATE_EDIT")
         ctk.CTkLabel(
             card, text="Your timeline and your recording are never changed. The cut is built as a separate, new "
-            "timeline in DaVinci Resolve (picture and sound together).", text_color=colors["text_secondary"],
+            "timeline in DaVinci Resolve (picture and sound together); RENDER VIDEO FILE then renders it to a video "
+            "file through Resolve (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above.", text_color=colors["text_secondary"],
             font=("Segoe UI", 11), wraplength=900, justify="left", anchor="w",
         ).pack(fill="x", padx=20)
+
+        folder_row = ctk.CTkFrame(card, fg_color="transparent")
+        folder_row.pack(fill="x", padx=20, pady=(10, 0))
+        ctk.CTkLabel(
+            folder_row, text="Save the video in", width=130, anchor="w", text_color=colors["text_primary"],
+        ).pack(side="left")
+        self.render_dir_var = tk.StringVar(value="")
+        folder_entry = ctk.CTkEntry(folder_row, textvariable=self.render_dir_var, width=520)
+        folder_entry.pack(side="left")
+        devtools.field_label(
+            folder_row, self.app, colors, "EDIT_RENDER_FOLDER", lambda: self.render_dir_var.get(),
+            anchor=folder_entry, side="inside",
+        )
+        self.browse_btn = devtools.dev_button(
+            folder_row, self.app, colors, "BROWSE_RENDER_FOLDER", "EDIT", "CREATE_EDIT",
+            text="BROWSE", fg_color=colors["panel_alt"], hover_color=colors["accent_dim"],
+            text_color=colors["text_primary"], height=30, width=90, command=self._on_browse,
+            pack_opts={"side": "left", "padx": 10},
+        )
+
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=20, pady=(10, 4))
         self.create_btn = devtools.dev_button(
@@ -236,16 +295,33 @@ class EditPage(ctk.CTkFrame):
             font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_create,
             pack_opts={"side": "left"},
         )
+        self.render_btn = devtools.dev_button(
+            buttons, self.app, colors, "RENDER_VIDEO_FILE", "EDIT", "CREATE_EDIT",
+            text="RENDER VIDEO FILE", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_render,
+            pack_opts={"side": "left", "padx": 10},
+        )
         self.save_list_btn = devtools.dev_button(
             buttons, self.app, colors, "SAVE_CUT_LIST", "EDIT", "CREATE_EDIT",
             text="SAVE CUT LIST", fg_color=colors["panel_alt"], hover_color=colors["accent_dim"],
             text_color=colors["text_primary"], height=34, command=self._on_save_list,
-            pack_opts={"side": "left", "padx": 10},
+            pack_opts={"side": "left"},
         )
+        self.cancel_render_btn = ctk.CTkButton(
+            buttons, text="CANCEL RENDER", fg_color=colors["panel_alt"], hover_color=colors["danger"],
+            text_color=colors["text_primary"], height=34, command=self._render_cancel.set,
+        )
+        self.render_progress = ctk.CTkProgressBar(card, progress_color=colors["accent"])
+        self.render_progress.set(0)
         self.result_label = ctk.CTkLabel(
             card, text="", text_color=colors["text_secondary"], justify="left", anchor="w", wraplength=900,
         )
         self.result_label.pack(fill="x", padx=20, pady=(4, 14))
+        self.show_folder_btn = ctk.CTkButton(
+            card, text="SHOW IN FOLDER", fg_color=colors["panel_alt"], hover_color=colors["accent_dim"],
+            text_color=colors["text_primary"], height=30, width=140, command=self._on_show_folder,
+        )
+        self._rendered_path = None
 
     # ------------------------------------------------------------------
     # State
@@ -266,6 +342,13 @@ class EditPage(ctk.CTkFrame):
     def _plan_is_current(self) -> bool:
         return self.plan is not None and self._plan_signature == self._signature()
 
+    def _spawn(self, target, *args) -> None:
+        """Runs `target(*args)` on a daemon worker thread, remembering it so shutdown() can wait for it."""
+        self._threads = [t for t in self._threads if t.is_alive()]
+        thread = threading.Thread(target=target, args=args, daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
     def _set_status(self, text: str, colour: str, sticky: bool = False) -> None:
         self.status_label.configure(text=text, text_color=colour)
         self._status_sticky = sticky
@@ -278,15 +361,33 @@ class EditPage(ctk.CTkFrame):
             self._set_status("Your video or kills changed since the last plan -- press FIND DEAD AIR again.", secondary, True)
         elif self.plan is None and not self._finding and not self._status_sticky:
             if not app.session.is_loaded:
-                self._set_status("Load a video on WORKFLOW and analyse it first -- the cuts are placed around your kills.", secondary)
+                self._set_status("Upload a video and bookmark its kills first -- the cuts are placed around your kills.", secondary)
             elif not app.events:
-                self._set_status("No kills found in this video yet -- analyse it on WORKFLOW first.", secondary)
+                self._set_status("No kills found in this video yet -- bookmark them on the BOOKMARKING tab first.", secondary)
             else:
                 self._set_status(f"{len(app.events)} kill(s) ready. Press FIND DEAD AIR.", secondary)
         can_find = app.session.is_loaded and bool(app.events) and not self._finding and not app.analysis_running
         self.find_btn.configure(state="normal" if can_find else "disabled")
+        self._sync_render_dir()
         ready = self._plan_is_current() and bool(self.plan.active_cuts) and not self._finding   # nothing to do without a cut
-        self.create_btn.configure(state="normal" if ready and not self._creating else "disabled")
+        idle = not self._creating and not self._rendering
+        accepted = ready and self._accepted
+        self.create_btn.configure(state="normal" if accepted and idle else "disabled")
+        self.render_btn.configure(state="normal" if accepted and idle else "disabled")
+        self.accept_btn.configure(state="normal" if ready and not self._accepted and idle else "disabled")
+        if not ready:
+            self.accept_label.configure(text="")
+        elif accepted:
+            self.accept_label.configure(
+                text="\u2713 Accepted. Change a cut or search again and you will be asked to accept again.",
+                text_color=self.colors["success"],
+            )
+        else:
+            self.accept_label.configure(
+                text="Check the joins above, then accept the cuts. Nothing is built until you do.",
+                text_color=self.colors["text_secondary"],
+            )
+        self.browse_btn.configure(state="normal" if not self._rendering else "disabled")
         self.save_list_btn.configure(state="normal" if ready else "disabled")
         playable = self._selected is not None and self._selected.kind == "gap" and self._selected.seam is not None
         self.play_btn.configure(state="normal" if playable and self._play_job is None else "disabled")
@@ -295,6 +396,7 @@ class EditPage(ctk.CTkFrame):
         self._stop_playback()
         self.plan = None
         self._plan_signature = None
+        self._accepted = False
         self._selected = None
         self._preview_token += 1
         self.summary_label.configure(text="")
@@ -305,6 +407,8 @@ class EditPage(ctk.CTkFrame):
         self.preview_label.configure(image=None, text="Select a cut below to see the join.")
         self.preview_caption.configure(text="")
         self.result_label.configure(text="")
+        self._built_segments = self._built_name = None
+        self._hide_show_folder()
 
     # ------------------------------------------------------------------
     # FIND DEAD AIR
@@ -360,10 +464,7 @@ class EditPage(ctk.CTkFrame):
         events = list(app.events)                         # copied here: the worker never sees a list the UI may edit
         metadata = app.metadata
         signature = self._signature()
-        threading.Thread(
-            target=self._find_worker, args=(events, app.video_path, metadata.fps, metadata.frame_count, settings, signature),
-            daemon=True,
-        ).start()
+        self._spawn(self._find_worker, events, app.video_path, metadata.fps, metadata.frame_count, settings, signature)
 
     def _find_worker(self, events, video_path, fps, frame_count, settings, signature) -> None:
         def progress(done: int, total: int, message: str) -> None:
@@ -390,6 +491,7 @@ class EditPage(ctk.CTkFrame):
 
     def _on_find_failed(self, message: str) -> None:
         self._end_finding()
+        app_log.error(f"EDIT: could not look for dead air: {message}")
         self._set_status(f"Could not look for dead air: {message}", self.colors["danger"], True)
         self._refresh_state()
 
@@ -400,6 +502,11 @@ class EditPage(ctk.CTkFrame):
             self._refresh_state()
             return
         self.plan, self._plan_signature = plan, signature
+        self._accepted = False
+        app_log.event(
+            "edit.plan", cuts=len(plan.cuts), gaps=sum(1 for c in plan.cuts if c.kind == "gap"),
+            removed_seconds=round(plan.removed_seconds), original_seconds=round(plan.original_seconds),
+        )
         if not plan.cuts:
             self._set_status(
                 f"No dead air to cut: no gap between kills is longer than {plan.settings.min_gap_seconds:g} s.",
@@ -459,8 +566,16 @@ class EditPage(ctk.CTkFrame):
             widget.bind("<Button-1>", lambda event, c=cut: self._select(c))
         self._row_frames[cut.number] = row
 
+    def _on_accept(self) -> None:
+        if self._creating or self._rendering or not self._plan_is_current() or not self.plan.active_cuts:
+            return
+        self._accepted = True
+        app_log.event("edit.accept", cuts=len(self.plan.active_cuts))
+        self._refresh_state()
+
     def _on_toggle(self, cut: Cut, var: tk.BooleanVar) -> None:
         cut.enabled = bool(var.get())
+        self._accepted = False
         self._update_summary()
         self._refresh_state()
 
@@ -494,9 +609,7 @@ class EditPage(ctk.CTkFrame):
         video_path, fps = self.plan.video_path, self.plan.fps
         before_frame = cut.removed_first - 1 if cut.removed_first > 0 else None
         after_frame = cut.removed_last + 1 if cut.removed_last + 1 < self.plan.frame_count else None
-        threading.Thread(
-            target=self._preview_worker, args=(token, video_path, before_frame, after_frame), daemon=True,
-        ).start()
+        self._spawn(self._preview_worker, token, video_path, before_frame, after_frame)
         self._refresh_state()
 
     def _preview_worker(self, token: int, video_path: str, before_frame, after_frame) -> None:
@@ -517,7 +630,7 @@ class EditPage(ctk.CTkFrame):
             tile = np.zeros((STILL_HEIGHT, STILL_WIDTH, 3), np.uint8)
             tile[:small.shape[0], :small.shape[1]] = small
             tiles.append(tile)
-        divider = np.full((STILL_HEIGHT, 6, 3), (57, 92, 255), np.uint8)   # accent, BGR
+        divider = np.full((STILL_HEIGHT, 6, 3), (165, 106, 31), np.uint8)   # accent #1F6AA5, BGR
         sheet = np.hstack([tiles[0], divider, tiles[1]])
         image = _to_image(sheet, STILL_WIDTH * 2 + 6, STILL_HEIGHT)
         self.preview_label.configure(image=image, text="")
@@ -537,7 +650,7 @@ class EditPage(ctk.CTkFrame):
         token = self._preview_token
         video_path, fps = self.plan.video_path, self.plan.fps
         first, second = cut.removed_first - 1, cut.removed_last + 1
-        threading.Thread(target=self._play_worker, args=(token, video_path, first, second, fps), daemon=True).start()
+        self._spawn(self._play_worker, token, video_path, first, second, fps)
 
     def _play_worker(self, token, video_path, last_kept, first_kept, fps) -> None:
         frames, split = read_seam_frames(video_path, last_kept, first_kept, fps)
@@ -581,16 +694,24 @@ class EditPage(ctk.CTkFrame):
             self._play_job = None
         self._play_frames = []
 
-    def shutdown(self) -> None:
-        """Called by MainWindow.shutdown(): stop the playback timer and any running search."""
+    def shutdown(self, wait: float = 0.5) -> None:
+        """Called by MainWindow.shutdown(): stop the playback timer and any running search, then give the worker
+        threads up to `wait` seconds each to finish (so none is still holding window objects while the window is
+        torn down). A render that is running is deliberately NOT cancelled: it belongs to Resolve, which carries on
+        after this window closes -- its watching thread is only given the same short wait, then left to end with
+        the program."""
         self._cancel.set()
         self._stop_playback()
+        for thread in list(self._threads):
+            if thread.is_alive() and thread is not threading.current_thread():
+                thread.join(timeout=wait)
+        self._threads = [t for t in self._threads if t.is_alive()]
 
     # ------------------------------------------------------------------
     # Creating the edit
     # ------------------------------------------------------------------
     def _on_create(self) -> None:
-        if self._creating or not self._plan_is_current():
+        if self._creating or self._rendering or not self._plan_is_current() or not self._accepted:
             return
         segments = self.plan.keep_segments()
         if not segments:
@@ -599,9 +720,7 @@ class EditPage(ctk.CTkFrame):
         self.create_btn.configure(state="disabled")
         self.result_label.configure(text="Creating the cut timeline in DaVinci Resolve...", text_color=self.colors["accent"])
         stem = os.path.splitext(os.path.basename(self.plan.video_path))[0]
-        threading.Thread(
-            target=self._create_worker, args=(self.plan.video_path, segments, f"BF5 cut - {stem}"), daemon=True,
-        ).start()
+        self._spawn(self._create_worker, self.plan.video_path, segments, f"BF5 cut - {stem}")
 
     def _create_worker(self, video_path: str, segments: List[tuple], name: str) -> None:
         try:
@@ -609,7 +728,7 @@ class EditPage(ctk.CTkFrame):
             project = get_current_project(resolve)
             timeline = get_current_timeline(project)
             result = create_cut_timeline(project, timeline, video_path, segments, name)
-            self.app.post_to_main(lambda: self._on_create_done(result, None))
+            self.app.post_to_main(lambda: self._on_create_done(result, None, segments))
         except (ResolveConnectionError, ResolveCutError) as exc:
             message = str(exc)
             self.app.post_to_main(lambda: self._on_create_done(None, message))
@@ -617,12 +736,17 @@ class EditPage(ctk.CTkFrame):
             message = f"Unexpected error while talking to Resolve: {exc}"
             self.app.post_to_main(lambda: self._on_create_done(None, message))
 
-    def _on_create_done(self, result, error: Optional[str]) -> None:
+    def _on_create_done(self, result, error: Optional[str], segments=None) -> None:
         self._creating = False
         colors = self.colors
+        if error is None and segments:
+            self._built_segments, self._built_name = tuple(tuple(s) for s in segments), result.timeline_name
+        self._hide_show_folder()
         if error is not None:
+            app_log.error(f"EDIT: could not create the timeline: {error}")
             self.result_label.configure(text=f"Could not create the timeline: {error}", text_color=colors["danger"])
         elif result.verified:
+            app_log.event("edit.create", clips=result.placed_clips, ok=True)
             self.result_label.configure(
                 text=f"✓ TIMELINE CREATED — \"{result.timeline_name}\": {result.placed_clips} clip(s), "
                 f"{clock(result.placed_frames / self.plan.fps)} long. Resolve now has it open.",
@@ -656,9 +780,136 @@ class EditPage(ctk.CTkFrame):
             output_dir = get_output_dir(self.plan.video_path)
             csv_path, json_path = write_cut_list(self.plan, output_dir)
         except OSError as exc:
+            app_log.error(f"EDIT: could not save the cut list: {exc}")
             self.result_label.configure(text=f"Could not save the cut list: {exc}", text_color=self.colors["danger"])
             return
+        app_log.event("edit.save_list", cuts=len(self.plan.active_cuts))
         self.result_label.configure(
             text=f"Saved {os.path.basename(csv_path)} and {os.path.basename(json_path)} in {output_dir}",
             text_color=self.colors["success"],
         )
+
+    # ------------------------------------------------------------------
+    # Rendering the cut to a video file (through Resolve's render queue)
+    # ------------------------------------------------------------------
+    def _default_render_dir(self) -> str:
+        return output_dir_path(self.app.video_path) if self.app.video_path else ""
+
+    def _sync_render_dir(self) -> None:
+        """Keeps the 'Save the video in' box on the current video's output folder -- unless it was edited."""
+        default = self._default_render_dir()
+        if self.render_dir_var.get() in ("", self._last_default_dir):
+            self.render_dir_var.set(default)
+        self._last_default_dir = default
+
+    def _on_browse(self) -> None:
+        start = self.render_dir_var.get().strip()
+        chosen = filedialog.askdirectory(
+            title="Where should the video be saved?", initialdir=start if os.path.isdir(start) else None,
+        )
+        if chosen:
+            self.render_dir_var.set(os.path.normpath(chosen))
+
+    def _on_render(self) -> None:
+        if self._creating or self._rendering or not self._plan_is_current() or not self._accepted:
+            return
+        segments = self.plan.keep_segments()
+        if not segments or not self.plan.active_cuts:
+            return
+        target_dir = self.render_dir_var.get().strip() or self._default_render_dir()
+        if not target_dir:
+            return
+        stem = os.path.splitext(os.path.basename(self.plan.video_path))[0]
+        reuse = self._built_name if self._built_segments == tuple(tuple(s) for s in segments) else None
+        self._rendering = True
+        self._render_cancel.clear()
+        self._hide_show_folder()
+        self.create_btn.configure(state="disabled")
+        self.render_btn.configure(state="disabled")
+        self.browse_btn.configure(state="disabled")
+        self.cancel_render_btn.pack(side="left", padx=10)
+        self.render_progress.set(0)
+        self.render_progress.pack(fill="x", padx=20, pady=(6, 0), before=self.result_label)
+        self.result_label.configure(
+            text="Preparing the render in DaVinci Resolve..." if reuse else "Creating the cut timeline in DaVinci Resolve...",
+            text_color=self.colors["accent"],
+        )
+        self._spawn(self._render_worker, self.plan.video_path, segments, reuse, f"BF5 cut - {stem}", target_dir, f"{stem} - cut")
+
+    def _render_worker(self, video_path, segments, reuse_name, create_name, target_dir, base_name) -> None:
+        def progress(percent: float, status: str) -> None:
+            self.app.post_to_main(lambda: self._on_render_progress(percent, status))
+
+        try:
+            resolve = get_resolve()
+            project = get_current_project(resolve)
+            timeline = find_timeline_by_name(project, reuse_name) if reuse_name else None
+            if timeline is None:
+                built = create_cut_timeline(project, get_current_timeline(project), video_path, segments, create_name)
+                if built.placed_clips is not None and built.placed_clips != built.expected_clips:
+                    raise ResolveCutError(
+                        f"Resolve built the timeline with {built.placed_clips} clip(s) where {built.expected_clips} were "
+                        "planned, so it was not rendered. Check it in DaVinci Resolve."
+                    )
+                timeline = built.timeline
+                self.app.post_to_main(lambda: self._note_built(built, segments))
+            outcome = render_timeline_to_file(
+                project, timeline, target_dir, base_name, on_progress=progress, should_cancel=self._render_cancel.is_set,
+            )
+            self.app.post_to_main(lambda: self._on_render_done(outcome, None))
+        except (ResolveConnectionError, ResolveCutError, ResolveRenderError) as exc:
+            message = str(exc)
+            self.app.post_to_main(lambda: self._on_render_done(None, message))
+        except OSError as exc:
+            message = f"Could not use the folder \"{target_dir}\": {exc}"
+            self.app.post_to_main(lambda: self._on_render_done(None, message))
+        except Exception as exc:  # noqa: BLE001
+            message = f"Unexpected error while talking to Resolve: {exc}"
+            self.app.post_to_main(lambda: self._on_render_done(None, message))
+
+    def _note_built(self, built, segments) -> None:
+        self._built_segments, self._built_name = tuple(tuple(s) for s in segments), built.timeline_name
+
+    def _on_render_progress(self, percent: float, status: str) -> None:
+        if not self._rendering:
+            return
+        self.render_progress.set(percent / 100.0)
+        label = "Rendering" if status in ("rendering", "starting", "ready", "") else status.capitalize()
+        self.result_label.configure(text=f"{label}... {percent:.0f}%", text_color=self.colors["accent"])
+
+    def _on_render_done(self, outcome, error: Optional[str]) -> None:
+        self._rendering = False
+        self.cancel_render_btn.pack_forget()
+        self.render_progress.pack_forget()
+        colors = self.colors
+        if error is not None:
+            cancelled = "cancelled" in error.lower()
+            if cancelled:
+                app_log.event("edit.render.cancel")
+            else:
+                app_log.error(f"EDIT: could not render the video: {error}")
+            self.result_label.configure(
+                text=error if cancelled else f"Could not render the video: {error}",
+                text_color=colors["text_secondary"] if cancelled else colors["danger"],
+            )
+        else:
+            self._rendered_path = outcome.path
+            app_log.event(
+                "edit.render", seconds=round(outcome.seconds_taken), megabytes=round(outcome.size_bytes / 1_000_000),
+                format=outcome.format_note,
+            )
+            self.result_label.configure(
+                text=f"\u2713 VIDEO RENDERED \u2014 {os.path.basename(outcome.path)}  \u00b7  {file_size(outcome.size_bytes)}  "
+                f"\u00b7  {clock(outcome.seconds_taken)} to render  \u00b7  {outcome.format_note}\n{outcome.path}",
+                text_color=colors["success"],
+            )
+            self.show_folder_btn.pack(anchor="w", padx=20, pady=(0, 14))
+        self._refresh_state()
+
+    def _hide_show_folder(self) -> None:
+        self._rendered_path = None
+        self.show_folder_btn.pack_forget()
+
+    def _on_show_folder(self) -> None:
+        if self._rendered_path and os.path.exists(self._rendered_path):
+            os.startfile(os.path.dirname(self._rendered_path))

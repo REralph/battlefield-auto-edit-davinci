@@ -22,13 +22,14 @@ SUPPORTED_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi")
 
 
 class VideoPage(ctk.CTkFrame):
-    def __init__(self, master, app, colors: dict, standalone: bool = True):
-        # Embedded in a WORKFLOW stage card -> transparent, so it blends into the card instead of
-        # painting a darker page-coloured rectangle over it.
+    def __init__(self, master, app, colors: dict, standalone: bool = True, large: bool = False):
+        # Embedded (standalone=False) -> transparent, so it blends into whatever holds it. `large` makes the drop
+        # box fill all the room it is given and its text bigger (the UPLOAD tab); otherwise it is a compact strip.
         super().__init__(master, fg_color=colors["bg"] if standalone else "transparent")
         self.app = app
         self.colors = colors
         self.standalone = standalone
+        self.large = large
         self._build()
 
     def _build(self) -> None:
@@ -43,7 +44,10 @@ class VideoPage(ctk.CTkFrame):
             devtools.page_label(self, self.app, colors, "VIDEO")
 
         panel = ctk.CTkFrame(self, fg_color=colors["panel"] if self.standalone else "transparent", corner_radius=10)
-        panel.pack(fill="x", padx=(28 if self.standalone else 0), pady=(20 if self.standalone else 0))
+        panel.pack(
+            fill="both" if self.large else "x", expand=self.large,
+            padx=(28 if self.standalone else 0), pady=(20 if self.standalone else 0),
+        )
         devtools.section_label(
             panel, self.app, colors, "VIDEO_SOURCE", "VIDEO", pack_opts={"anchor": "w", "padx": 20, "pady": (14, 0)}
         )
@@ -56,7 +60,10 @@ class VideoPage(ctk.CTkFrame):
         )
         # Low (compact in height) but spread across the full width of the stage, with its contents centred.
         side_pad = 20 if self.standalone else 0
-        self.drop_zone.pack(fill="x", padx=(side_pad, side_pad), pady=(8 if self.standalone else 4, 8))
+        self.drop_zone.pack(
+            fill="both" if self.large else "x", expand=self.large, padx=(side_pad, side_pad),
+            pady=(8 if self.standalone else 4, 8),
+        )
         self.drop_zone.drop_target_register(DND_FILES)
         self.drop_zone.dnd_bind("<<Drop>>", self._on_drop)
 
@@ -68,22 +75,31 @@ class VideoPage(ctk.CTkFrame):
             child.destroy()
         colors = self.colors
 
+        big = self.large
         row = ctk.CTkFrame(self.drop_zone, fg_color="transparent")
-        row.pack(padx=24, pady=(16, 4))
+        if big:
+            row.pack(expand=True, padx=24, pady=(40, 4))      # centred in the room the big box has
+        else:
+            row.pack(padx=24, pady=(16, 4))
         ctk.CTkLabel(
-            row, text="DRAG VIDEO HERE", font=("Segoe UI", 15, "bold"), text_color=colors["text_primary"],
-        ).pack(side="left")
-        ctk.CTkLabel(row, text="or", text_color=colors["text_secondary"]).pack(side="left", padx=12)
+            row, text="DRAG YOUR VIDEO HERE" if big else "DRAG VIDEO HERE", font=("Segoe UI", 28 if big else 15, "bold"),
+            text_color=colors["text_primary"],
+        ).pack(side="left" if not big else "top")
+        if big:
+            ctk.CTkLabel(row, text="or", font=("Segoe UI", 14), text_color=colors["text_secondary"]).pack(side="top", pady=10)
+        else:
+            ctk.CTkLabel(row, text="or", text_color=colors["text_secondary"]).pack(side="left", padx=12)
         devtools.dev_button(
             row, self.app, colors, "SELECT_VIDEO", "VIDEO", "VIDEO_SOURCE",
             text="SELECT VIDEO", fg_color=colors["accent"], hover_color=colors["accent_hover"],
-            font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_select,
-            pack_opts={"side": "left"},
+            font=("Segoe UI", 16 if big else 13, "bold"), height=46 if big else 34, width=200 if big else 140,
+            corner_radius=8, command=self._on_select,
+            pack_opts={"side": "top"} if big else {"side": "left"},
         )
         formats_text = " • ".join(ext.lstrip(".").upper() for ext in SUPPORTED_EXTENSIONS)
         ctk.CTkLabel(
-            self.drop_zone, text=formats_text, font=("Segoe UI", 11), text_color=colors["text_secondary"],
-        ).pack(pady=(0, 12))
+            self.drop_zone, text=formats_text, font=("Segoe UI", 13 if big else 11), text_color=colors["text_secondary"],
+        ).pack(pady=(0, 40 if big else 12))
         devtools.field_label(
             self.drop_zone, self.app, colors, "VIDEO_PATH", lambda: self.app.video_path or "(none selected)",
             anchor=self.drop_zone, side="inside_bottom",   # bottom-right: clear of the VIDEO_SOURCE code up top
@@ -93,9 +109,9 @@ class VideoPage(ctk.CTkFrame):
         for child in self.drop_zone.winfo_children():
             child.destroy()
         ctk.CTkLabel(
-            self.drop_zone, text=f"Loading {filename}...", font=("Segoe UI", 14, "bold"),
+            self.drop_zone, text=f"Loading {filename}...", font=("Segoe UI", 20 if self.large else 14, "bold"),
             text_color=self.colors["text_primary"],
-        ).pack(padx=24, pady=26)
+        ).pack(padx=24, pady=26, expand=self.large)
 
     # ------------------------------------------------------------------
     def _on_select(self) -> None:
@@ -115,7 +131,7 @@ class VideoPage(ctk.CTkFrame):
         if os.path.splitext(path)[1].lower() not in SUPPORTED_EXTENSIONS:
             dialogs.show_error(
                 self.app.root, self.colors, "Unsupported File", "That file can't be used as a source video.",
-                why=["The file extension isn't one BF5 Auto Marker supports."],
+                why=["The file extension isn't one BF5 Edit Tool supports."],
                 what_to_do="Choose a .mp4, .mov, .mkv, or .avi file instead.",
             )
             return

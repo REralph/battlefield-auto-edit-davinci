@@ -205,10 +205,14 @@ def _migrate_flat_layout_if_needed() -> None:
         shutil.copyfile(_FLAT_TEST_VIDEO_PATH, os.path.join(TEST_FOOTAGE_DIR, os.path.basename(_FLAT_TEST_VIDEO_PATH)))
 
 
-def save_region(session) -> None:
+def save_region(session, include_adjustment: bool = True) -> None:
     """Persists detection_region + the resolution it was drawn at (needed later to scale it for a
     differently-sized future video), plus each calibrated reference's own learned scale (keyed by
-    label, so a fresh app launch applies the same real-world size each reference was found at)."""
+    label, so a fresh app launch applies the same real-world size each reference was found at).
+
+    `include_adjustment=False` leaves the saved bookmark time adjustment exactly as it is -- for saves
+    made from somewhere that did not just confirm one (the SKULL SETUP panel), so a number still being
+    tried out on the CALIBRATION page is never saved by accident."""
     os.makedirs(CALIBRATION_DIR, exist_ok=True)
     data = _read_manifest()
     data["detection_region"] = list(session.detection_region) if session.detection_region else None
@@ -219,7 +223,8 @@ def save_region(session) -> None:
         ref.label: dataclasses.asdict(ref.footage) for ref in session.reference_images if ref.footage is not None
     }
     data.pop("reference_scale", None)  # superseded singular key from the previous pass
-    data["bookmark_adjustment_seconds"] = session.bookmark_adjustment_seconds
+    if include_adjustment:
+        data["bookmark_adjustment_seconds"] = session.bookmark_adjustment_seconds
     _write_manifest(data)
 
 
