@@ -9,6 +9,7 @@ import time
 import unittest
 
 import cv2
+import customtkinter as ctk
 
 import core.calibration_store as cs
 from core.session import AppSession
@@ -292,7 +293,8 @@ class ResetCalibration(CalibratePageCase):
 
         dialog = ManageCalibrationDialog(self.root, self.app, COLORS)
         self.pump(0.1)
-        dialog._reset()
+        dialog._reset()          # first click arms the confirmation
+        dialog._reset()          # second click does it
         self.pump(0.2)
 
         self.assertEqual(cs.list_test_footage(), [], "the open clip could be deleted")
@@ -312,7 +314,8 @@ class ResetCalibration(CalibratePageCase):
         self.add_library()
         dialog = ManageCalibrationDialog(self.root, self.app, COLORS)
         with mock.patch("core.calibration_store.reset", side_effect=OSError("Could not remove: Gold Skull.png: in use")):
-            dialog._reset()
+            dialog._reset()          # first click arms the confirmation
+            dialog._reset()          # second click does it
         self.pump(0.2)
         self.assertIn("RESET INCOMPLETE", self.error_dialog_titles())
         self.assertEqual(self.app.session.reference_images, [])
@@ -324,6 +327,73 @@ class ResetCalibration(CalibratePageCase):
         self.app.show_page("CALIBRATE")
         self.pump(0.2)
         self.assertIn("No reference images yet", " ".join(self.texts(self.page.reference_list_frame)))
+
+
+class BookmarkTimingOnTheCalibrationPage(CalibratePageCase):
+    def open_clip(self):
+        self.add_library()
+        self.page.search_area_section.set_expanded(True)
+        self.page._load_preview_clip("Gold Skull.avi")
+        self.pump(0.3)
+
+    def test_calibration_is_a_page_of_its_own_with_a_back_button_to_bookmarking(self):
+        self.assertTrue(self.page.winfo_ismapped())
+        self.assertIn("CALIBRATION", self.texts(self.page))
+        back = [w for w in self.widgets(self.page) if isinstance(w, ctk.CTkButton) and "BACK" in str(w.cget("text"))]
+        self.assertEqual(len(back), 1)
+        back[0].invoke()
+        self.pump(0.3)
+        self.assertEqual(self.app.current_page_name, "BOOKMARKING")
+        self.assertFalse(self.page.winfo_ismapped())
+
+    def test_the_timing_block_appears_once_a_test_clip_is_open(self):
+        self.page.search_area_section.set_expanded(True)
+        self.pump(0.2)
+        self.assertFalse(self.page.timing_block.winfo_ismapped(), "nothing to time without a clip")
+        self.open_clip()
+        self.assertTrue(self.page.timing_block.winfo_ismapped())
+        self.assertAlmostEqual(self.page.bookmark_timeline.duration, 3.0, places=1)
+        self.assertEqual(self.page.viewer_holder.winfo_manager(), "pack", "the clip viewer's holder never moves")
+
+    def test_marking_where_the_skull_appears_and_placing_the_pin_sets_the_bookmark_timing(self):
+        self.open_clip()
+        self.page.scrubber.set_frame(20)                       # the green box / skull starts at frame 20 (0.667 s)
+        self.page._mark_skull_appears()
+        self.assertAlmostEqual(self.page.bookmark_timeline.appears, 20 / 30, places=3)
+        self.page.scrubber.set_frame(70)
+        self.page._mark_skull_gone()
+        self.assertAlmostEqual(self.page.bookmark_timeline.gone, 70 / 30, places=3)
+        self.page.bookmark_timeline.set_pointer(0.5)
+        self.assertIn("before the skull appears", self.page.timing_readout.cget("text"))
+        self.page._use_timeline_offset()
+        self.assertEqual(self.page.bookmark_adjustment_var.get(), "-0.167")
+        self.pump(0.2)
+        self.assertAlmostEqual(self.app.session.bookmark_adjustment_seconds, -0.167, places=3, msg="applied at once")
+        self.assertIn("Set.", self.page.timing_readout.cget("text"))
+
+    def test_the_pin_starts_at_the_current_setting(self):
+        self.open_clip()
+        self.page.bookmark_adjustment_var.set("-0.5")
+        self.pump(0.1)
+        self.page.scrubber.set_frame(30)
+        self.page._mark_skull_appears()
+        self.assertAlmostEqual(self.page.bookmark_timeline.pointer, 1.0 - 0.5, places=3)
+
+    def test_using_the_timing_before_marking_anything_says_what_is_missing_and_changes_nothing(self):
+        self.open_clip()
+        before = self.page.bookmark_adjustment_var.get()
+        self.page._use_timeline_offset()
+        self.assertEqual(self.page.bookmark_adjustment_var.get(), before)
+        self.assertIn("Mark when the skull appears", self.page.timing_readout.cget("text"))
+
+    def test_the_playhead_follows_the_scrubber_and_a_new_clip_clears_the_marks(self):
+        self.open_clip()
+        self.page.scrubber.set_frame(45)
+        self.assertAlmostEqual(self.page.bookmark_timeline.playhead, 1.5, places=2)
+        self.page.scrubber.set_frame(10)
+        self.page._mark_skull_appears()
+        self.page._load_preview_clip("Gold Skull.avi")
+        self.assertIsNone(self.page.bookmark_timeline.appears)
 
 
 if __name__ == "__main__":

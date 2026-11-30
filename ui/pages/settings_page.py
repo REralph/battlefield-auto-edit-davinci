@@ -11,12 +11,14 @@ were part of the old multi-example calibration system and no longer apply
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import tkinter as tk
 
 import customtkinter as ctk
 
 import core.calibration_store as calibration_store
+from core import app_log
 import ui.devtools as devtools
 import ui.dialogs as dialogs
 from data.config import MARKER_COLORS, MARKER_NAME_MAX_LENGTH, save_config
@@ -37,6 +39,7 @@ class SettingsPage(ctk.CTkFrame):
         self.colors = colors
         self._save_job = None
         self._save_failure_shown = False
+        self._logged_config = dataclasses.asdict(app.config)   # what the log already knows, to record only real changes
         self._build()
 
     def _section(self, text: str, ref_id: str = "", pady=(18, 6)) -> ctk.CTkLabel:
@@ -234,7 +237,15 @@ class SettingsPage(ctk.CTkFrame):
                 )
             return False
         self._save_failure_shown = False
+        self._log_changed_settings()
         return True
+
+    def _log_changed_settings(self) -> None:
+        current = dataclasses.asdict(self.app.config)
+        for key, value in current.items():
+            if self._logged_config.get(key) != value:
+                app_log.event("setting.changed", key=key, value=value)
+        self._logged_config = current
 
     def refresh(self) -> None:
         pass
@@ -255,6 +266,8 @@ class ManageCalibrationDialog(ctk.CTkToplevel):
         self.app = app
         self._reference_tk_image = None
 
+        self._reset_armed = False
+        self._reset_job = None
         self.title("Manage Calibration")
         self.configure(fg_color=colors["bg"])
         self.resizable(False, False)
@@ -293,7 +306,7 @@ class ManageCalibrationDialog(ctk.CTkToplevel):
             text_color=colors["text_primary"], command=lambda: _open_in_explorer(calibration_store.CALIBRATION_DIR),
             pack_opts={"padx": 24, "pady": 4, "fill": "x"}, button_pack_opts={"fill": "x"},
         )
-        devtools.dev_button(
+        self.reset_btn = devtools.dev_button(
             self, app, colors, "RESET_CALIBRATION", "SETTINGS", "MANAGE_CALIBRATION",
             text="RESET CALIBRATION", fg_color=colors["panel_alt"], hover_color=colors["danger"],
             text_color=colors["text_primary"], command=self._reset,
@@ -301,12 +314,43 @@ class ManageCalibrationDialog(ctk.CTkToplevel):
         )
 
     def _reset(self) -> None:
-        confirmed = dialogs.ask_yes_no(
-            self, self.colors, "Reset Calibration",
-            "This clears the saved skull detection area, reference images, and test footage. Continue?",
-        )
-        if not confirmed:
+        """First click turns the button into a confirmation (no pop-up); a second click within a few seconds
+        does the reset, otherwise it quietly goes back."""
+        if not self._reset_armed:
+            self._reset_armed = True
+            self.reset_btn.configure(
+                text="CLICK AGAIN TO CONFIRM \u2014 clears the saved area, references and test footage",
+                fg_color=self.colors["danger"],
+            )
+            self._reset_job = self.after(6000, self._disarm_reset)
             return
+        self._disarm_reset()
+        self._do_reset()
+
+    def _disarm_reset(self) -> None:
+        if self._reset_job is not None:
+            try:
+                self.after_cancel(self._reset_job)
+            except tk.TclError:
+                pass
+            self._reset_job = None
+        self._reset_armed = False
+        try:
+            self.reset_btn.configure(text="RESET CALIBRATION", fg_color=self.colors["panel_alt"])
+        except tk.TclError:
+            pass  # the window is closing
+
+    def destroy(self) -> None:
+        if self._reset_job is not None:
+            try:
+                self.after_cancel(self._reset_job)
+            except tk.TclError:
+                pass
+            self._reset_job = None
+        super().destroy()
+
+    def _do_reset(self) -> None:
+        app_log.event("calibration.reset")
         calibrate_page = self.app.pages.get("CALIBRATE")
         if calibrate_page is not None:
             calibrate_page.release_preview()  # Windows can't delete a clip this page still has open

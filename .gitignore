@@ -5,9 +5,12 @@ __pycache__/
 
 # Per-user state written by the app (created on first run)
 config.json
+reference_codes.json
 calibration/
 calibration_backup_*/
 crash_log.txt
+app_log.txt
+app_log.previous.txt
 output/
 *_BF5AutoMarker_Output/
 debug_*.log

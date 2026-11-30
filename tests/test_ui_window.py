@@ -22,26 +22,27 @@ def scale(widget):
 
 class OnlyTheVisiblePageIsLaidOut(UiTestCase):
     def test_exactly_one_page_is_mapped_and_it_fills_the_window(self):
-        for name in ("WORKFLOW", "CALIBRATE", "SETTINGS", "PREVIEW", "WORKFLOW"):
+        for name in ("UPLOAD", "BOOKMARKING", "SETTINGS", "PREVIEW", "CALIBRATION", "UPLOAD"):
             self.app.show_page(name)
             self.pump(0.15)
-            mapped = [n for n, p in self.app.pages.items() if p.winfo_ismapped()]
+            mapped = [n for n, p in self.app._screens.items() if p.winfo_ismapped()]
             self.assertEqual(mapped, [name])
             page, content = self.app.pages[name], self.app.content_frame
             self.assertLessEqual(abs(page.winfo_width() - content.winfo_width()), 1)
             self.assertLessEqual(abs(page.winfo_height() - content.winfo_height()), 1)
 
     def test_nav_highlight_follows_the_page(self):
-        self.app.show_page("CALIBRATE")
+        self.app.show_page("SETTINGS")
         from ui.main_window import COLORS
-        self.assertEqual(self.app.nav_buttons["CALIBRATE"].cget("fg_color"), COLORS["accent"])
-        self.assertNotEqual(self.app.nav_buttons["WORKFLOW"].cget("fg_color"), COLORS["accent"])
+        self.assertEqual(self.app.nav_buttons["SETTINGS"].cget("fg_color"), COLORS["accent"])
+        self.assertEqual(self.app.nav_tabs.get(), "SETTINGS")
+        self.assertNotEqual(self.app.nav_buttons["UPLOAD"].cget("fg_color"), COLORS["accent"])
 
 
 class ResizeFreeze(UiTestCase):
     def setUp(self):
         super().setUp()
-        self.page = self.app.pages["WORKFLOW"]
+        self.page = self.app.pages["UPLOAD"]
         self.freezer = self.app._resize_freezer
         self.pump(0.3)
 
@@ -81,12 +82,12 @@ class ResizeFreeze(UiTestCase):
         self.root.geometry("1180x790")
         self.root.update()
         self.assertIsNotNone(self.freezer._frozen_page)
-        self.app.show_page("CALIBRATE")
+        self.app.show_page("SETTINGS")
         self.pump(0.3)
         self.assertIsNone(self.freezer._frozen_page)
-        calibrate, content = self.app.pages["CALIBRATE"], self.app.content_frame
-        self.assertEqual(float(calibrate.place_info()["relwidth"]), 1.0)
-        self.assertLessEqual(abs(calibrate.winfo_width() - content.winfo_width()), 1)
+        settings, content = self.app.pages["SETTINGS"], self.app.content_frame
+        self.assertEqual(float(settings.place_info()["relwidth"]), 1.0)
+        self.assertLessEqual(abs(settings.winfo_width() - content.winfo_width()), 1)
 
     def test_content_reflows_to_the_new_width_after_a_big_resize(self):
         self.root.geometry("1500x900")
@@ -107,7 +108,7 @@ class MonitorChange(UiTestCase):
         real_attributes = self.root.attributes
         # CustomTkinter dims the window to 15% during a re-scale; keep the invisible test window invisible
         self.root.attributes = lambda *a, **k: None if (a and a[0] == "-alpha") else real_attributes(*a, **k)
-        self.app.show_page("WORKFLOW")
+        self.app.show_page("UPLOAD")
         self.pump(0.3)
 
     def change_monitor_to(self, value):
@@ -117,28 +118,29 @@ class MonitorChange(UiTestCase):
         return time.perf_counter() - started
 
     def test_the_visible_page_and_the_shell_rescale_at_once_hidden_pages_wait(self):
-        workflow, calibrate = self.app.pages["WORKFLOW"], self.app.pages["CALIBRATE"]
+        workflow, hidden = self.app.pages["UPLOAD"], self.app.pages["SETTINGS"]
         self.change_monitor_to(1.5)
         self.assertTrue(all(scale(w) == 1.5 for w in labels(self, workflow)))
         shell = [w for w in labels(self, self.root) if not any(w in set(self.widgets(p)) for p in self.app.pages.values())]
         self.assertTrue(shell)
         self.assertTrue(all(scale(w) == 1.5 for w in shell))
-        self.assertTrue(all(scale(w) == 1.0 for w in labels(self, calibrate)), "a hidden page is not re-scaled yet")
+        self.assertTrue(all(scale(w) == 1.0 for w in labels(self, hidden)), "a hidden page is not re-scaled yet")
         self.root.update()  # Tk maps a re-placed widget on its next idle cycle
+        self.pump(0.5)      # ...and a resize that the re-scale caused settles (the resize freezer lets go)
         self.assertTrue(workflow.winfo_ismapped(), "and the visible page is back on screen afterwards")
         self.assertEqual(float(workflow.place_info()["relwidth"]), 1.0)
 
     def test_a_deferred_page_is_brought_up_to_date_when_it_is_shown(self):
         self.change_monitor_to(1.5)
-        self.app.show_page("CALIBRATE")
+        self.app.show_page("SETTINGS")
         self.pump(0.3)
-        self.assertTrue(all(scale(w) == 1.5 for w in labels(self, self.app.pages["CALIBRATE"])))
+        self.assertTrue(all(scale(w) == 1.5 for w in labels(self, self.app.pages["SETTINGS"])))
 
     def test_several_changes_in_a_row_leave_every_page_consistent(self):
         for value in (1.5, 1.0, 1.25):
             self.change_monitor_to(value)
             self.pump(0.2)
-        for name in ("CALIBRATE", "SETTINGS", "PREVIEW", "WORKFLOW"):
+        for name in ("SETTINGS", "PREVIEW", "UPLOAD"):
             self.app.show_page(name)
             self.pump(0.2)
             self.assertTrue(all(scale(w) == 1.25 for w in labels(self, self.app.pages[name])), name)
@@ -155,7 +157,7 @@ class MonitorChange(UiTestCase):
         self.assertTrue(all(scale(w) == 1.25 for w in labels(self, calibrate)))
 
     def test_a_monitor_change_during_a_resize_keeps_the_frozen_size(self):
-        page, freezer = self.app.pages["WORKFLOW"], self.app._resize_freezer
+        page, freezer = self.app.pages["UPLOAD"], self.app._resize_freezer
         self.root.geometry("1220x800")
         self.root.update()
         frozen_width = int(float(page.place_info()["width"]))

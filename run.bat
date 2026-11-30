@@ -1,5 +1,5 @@
 @echo off
-rem Starts BF5 Auto Marker without a console window. Run setup.bat once first.
+rem Starts BF5 Edit Tool without a console window. Run setup.bat once first.
 cd /d "%~dp0"
 if not exist ".venv\Scripts\pythonw.exe" (
     echo The Python environment is missing - run setup.bat first.

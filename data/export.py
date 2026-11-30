@@ -18,10 +18,15 @@ from typing import List, Optional
 from data.detection import Event
 
 
-def get_output_dir(video_path: str) -> str:
+def output_dir_path(video_path: str) -> str:
+    """Where this video's result files go (`<video name>_BF5AutoMarker_Output` beside it) -- not created."""
     video_dir = os.path.dirname(os.path.abspath(video_path))
     video_stem = os.path.splitext(os.path.basename(video_path))[0]
-    output_dir = os.path.join(video_dir, f"{video_stem}_BF5AutoMarker_Output")
+    return os.path.join(video_dir, f"{video_stem}_BF5AutoMarker_Output")
+
+
+def get_output_dir(video_path: str) -> str:
+    output_dir = output_dir_path(video_path)
     os.makedirs(output_dir, exist_ok=True)
     return output_dir
 
@@ -60,7 +65,7 @@ def write_csv(events: List[Event], output_dir: str) -> str:
 def write_txt(events: List[Event], output_dir: str) -> str:
     txt_path = os.path.join(output_dir, "kill_timestamps.txt")
     with open(txt_path, "w", encoding="utf-8") as f:
-        f.write("BF5 Auto Marker - Detected Events\n")
+        f.write("BF5 Edit Tool - Detected Events\n")
         f.write("=" * 44 + "\n")
         f.write(f"Total events: {len(events)}    Total kills: {sum(e.skull_count for e in events)}\n\n")
         for e in events:
@@ -111,7 +116,7 @@ class AnalysisLogger:
         self.log_path = os.path.join(output_dir, "analysis_log.txt")
         self.write_error: Optional[OSError] = None
         with open(self.log_path, "w", encoding="utf-8") as f:
-            f.write(f"BF5 Auto Marker - Analysis Log\nStarted: {datetime.datetime.now().isoformat()}\n")
+            f.write(f"BF5 Edit Tool - Analysis Log\nStarted: {datetime.datetime.now().isoformat()}\n")
             f.write("-" * 50 + "\n")
 
     def log(self, message: str) -> None:

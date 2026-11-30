@@ -7,7 +7,9 @@ hours -- all verified against the real MainWindow, with the clock faked where ti
 
 import dataclasses
 import unittest
+from unittest import mock
 
+from tests import helpers
 from tests.ui_base import UiTestCase
 
 
@@ -80,7 +82,7 @@ class ReferenceCodesTests(UiTestCase):
     def test_switching_on_shows_the_codes_of_the_visible_page_and_the_tabs(self):
         self.switch_on()
         shown = self.mapped_chips()
-        self.assertGreater(len(shown), 8)
+        self.assertGreaterEqual(len(shown), 7)
         kinds = {c.kind for c in shown}
         self.assertLessEqual({"tab", "button"}, kinds)
         tab_chips = [c for c in shown if c.kind == "tab"]
@@ -106,13 +108,15 @@ class ReferenceCodesTests(UiTestCase):
             widget = getattr(widget, "master", None)
         return out
 
-    def test_reference_numbers_are_unique(self):
-        numbers = [c.ref_number for c in self.chips(True) + self.chips(False)]
-        self.assertEqual(len(numbers), len(set(numbers)))
-
-    # ---- never interferes with the layout ----
+    def test_each_element_has_one_number_and_no_two_elements_share_one(self):
+        by_key = {}
+        for chip in self.chips(True) + self.chips(False):
+            by_key.setdefault(chip.key, set()).add(chip.ref_number)
+        self.assertTrue(all(len(numbers) == 1 for numbers in by_key.values()), "one element, one number")
+        numbers = [next(iter(n)) for n in by_key.values()]
+        self.assertEqual(len(numbers), len(set(numbers)), "different elements never share a number")
     def test_switching_the_codes_on_and_off_moves_and_resizes_nothing_on_any_page(self):
-        for page in ("WORKFLOW", "EDIT", "CALIBRATE", "SETTINGS"):
+        for page in ("UPLOAD", "BOOKMARKING", "EDITING", "CALIBRATION", "SETTINGS"):
             self.app.show_page(page)
             self.pump(0.3)
             before = self.geometry_snapshot()
@@ -134,7 +138,7 @@ class ReferenceCodesTests(UiTestCase):
     def test_codes_are_shaded_not_loud(self):
         self.switch_on()
         chips = self.mapped_chips()
-        self.assertGreater(len(chips), 10)
+        self.assertGreaterEqual(len(chips), 6)
         for chip in chips:
             text, backdrop = chip.cget("text_color"), chip.cget("fg_color")
             gap = abs(brightness(text) - brightness(backdrop))
@@ -165,16 +169,14 @@ class ReferenceCodesTests(UiTestCase):
         from ui.main_window import COLORS
         self.switch_on()
         by_tab = {c._resolve_info_text().split("TAB: ")[1].split("\n")[0]: c for c in self.mapped_chips() if c.kind == "tab"}
-        self.assertEqual(set(by_tab), set(self.app.nav_buttons))
-        self.assertEqual(by_tab["WORKFLOW"].cget("fg_color"), COLORS["accent"], "WORKFLOW is the selected tab")
-        self.assertEqual(by_tab["CALIBRATE"].cget("fg_color"), COLORS["panel"], "an unselected tab shows the bar")
-        self.app.show_page("CALIBRATE")
+        self.assertEqual(set(by_tab), {"UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"})
+        self.assertEqual(by_tab["UPLOAD"].cget("fg_color"), COLORS["accent"], "UPLOAD is the selected tab")
+        self.assertEqual(by_tab["SETTINGS"].cget("fg_color"), COLORS["panel_alt"], "an unselected tab shows its own fill")
+        self.app.show_page("SETTINGS")
         self.pump(0.2)
-        self.assertEqual(by_tab["CALIBRATE"].cget("fg_color"), COLORS["accent"], "re-tinted when selected")
-        self.assertEqual(by_tab["WORKFLOW"].cget("fg_color"), COLORS["panel"])
-
-    # ---- click to copy ----
-    def test_clicking_a_code_copies_its_reference_and_context(self):
+        self.assertEqual(by_tab["SETTINGS"].cget("fg_color"), COLORS["accent"], "re-tinted when selected")
+        self.assertEqual(by_tab["UPLOAD"].cget("fg_color"), COLORS["panel_alt"])
+    def test_clicking_a_code_copies_just_its_short_number_and_a_trailing_space(self):
         self.switch_on()
         button_chip = [c for c in self.mapped_chips() if c.kind == "button"][0]
         self.root.clipboard_clear()
@@ -184,26 +186,30 @@ class ReferenceCodesTests(UiTestCase):
         button_chip._on_click()
         self.pump(0.1)
         copied = self.root.clipboard_get()
-        self.assertTrue(copied.startswith(f"REF: {button_chip.ref_number:02d}\n"), copied)
-        self.assertIn("BUTTON: ", copied)
-        self.assertIn("PAGE: ", copied)
-        self.assertIn("SECTION: ", copied)
-        self.assertEqual(button_chip.cget("text"), "✓", "confirms the copy")
+        self.assertEqual(copied, f"{button_chip.ref_number:02d} ", "the number, then one space, nothing else")
+        self.assertLessEqual(len(copied.strip()), 3, "short enough to read and type")
+        self.assertTrue(copied.endswith(" "))
+        self.assertNotIn("\n", copied)
+        self.assertEqual(button_chip.cget("text"), "\u2713", "confirms the copy")
         self.pump(1.2)
         self.assertEqual(button_chip.cget("text"), f"[{button_chip.ref_number:02d}]")
-
-    def test_a_field_code_copies_the_value_as_it_is_right_now(self):
+        # ...while hovering still says what it points at
+        tip = button_chip._resolve_info_text()
+        self.assertTrue(tip.startswith(f"REF: {button_chip.ref_number:02d}\n"))
+        self.assertIn("BUTTON: ", tip)
+        self.assertIn("PAGE: ", tip)
+        self.assertIn("SECTION: ", tip)
+    def test_a_field_codes_hover_text_shows_the_value_as_it_is_right_now_but_a_click_copies_only_the_number(self):
         self.app.show_page("SETTINGS")
         self.switch_on()
         settings = self.app.pages["SETTINGS"]
-        chip = [c for c in self.mapped_chips() if c.kind == "field" and "MARKER_NAME" in c._resolve_info_text()][0]
+        chip = [c for c in self.mapped_chips() if c.kind == "field" and c.key == "field:MARKER_NAME"][0]
         settings.marker_name_var.set("Frag")
-        chip._on_click()
-        self.assertIn("VALUE: Frag", self.root.clipboard_get())
+        self.assertIn("VALUE: Frag", chip._resolve_info_text())
         settings.marker_name_var.set("Headshot")
+        self.assertIn("VALUE: Headshot", chip._resolve_info_text())
         chip._on_click()
-        self.assertIn("VALUE: Headshot", self.root.clipboard_get())
-
+        self.assertEqual(self.root.clipboard_get(), f"{chip.ref_number:02d} ")
     def test_hovering_a_code_shows_what_it_points_at_and_leaving_hides_it(self):
         self.switch_on()
         chip = self.mapped_chips()[0]
@@ -303,6 +309,8 @@ class ReferenceCodesTests(UiTestCase):
 
     def test_the_codes_and_developer_mode_are_independent(self):
         # Developer Mode alone: its readouts appear, the overlay codes do not.
+        self.app.show_page("BOOKMARKING")           # the ANALYSIS evidence strip lives on this page
+        self.pump(0.2)
         self.app.config.developer_mode = True
         self.app.refresh_developer_mode()
         self.pump(0.25)
@@ -330,7 +338,7 @@ class ReferenceCodesTests(UiTestCase):
 
     # ---- rebuilt content ----
     def test_codes_in_rebuilt_panels_do_not_drift_or_pile_up(self):
-        video = self.app.pages["WORKFLOW"].video_section
+        video = self.app.video_section
         self.switch_on()
 
         def zone_chips():
@@ -349,7 +357,7 @@ class ReferenceCodesTests(UiTestCase):
         self.assertTrue(all(c.winfo_viewable() for c in again), "rebuilt codes follow the switch that is already on")
 
     def test_destroyed_chips_leave_the_registry_and_cancel_their_timers(self):
-        video = self.app.pages["WORKFLOW"].video_section
+        video = self.app.video_section
         self.switch_on()
         baseline = len(self.devtools._registry)
         for _ in range(5):
@@ -379,6 +387,75 @@ class ReferenceCodesTests(UiTestCase):
         self.pump(0.1)
         self.app.set_reference_codes(False)   # must cope with the dead chips left in the registry
         self.pump(0.1)
+
+
+class ShortPermanentCodes(UiTestCase):
+    """The copied code is short, and each element keeps the same number forever (reference_codes.json)."""
+
+    def setUp(self):
+        super().setUp()
+        import ui.devtools as devtools
+        self.devtools = devtools
+        self.chips = lambda: [w for w in self.widgets(self.root) if isinstance(w, devtools.DevRef)]
+
+    def test_the_app_opens_with_no_pop_up_of_any_kind(self):
+        self.pump(0.8)
+        self.assertEqual(self.toplevels(), [], "no welcome guide or any other window at start-up")
+        self.assertEqual(self.dialogs.show_error.call_count + self.dialogs.show_info.call_count, 0)
+
+    def test_the_welcome_guide_setting_no_longer_exists_and_old_config_files_still_load(self):
+        from data.config import AppConfig
+        self.assertNotIn("show_welcome_guide", AppConfig().to_dict())
+        old = AppConfig.from_dict({"show_welcome_guide": True, "marker_name": "Frag"})
+        self.assertEqual(old.marker_name, "Frag")
+        self.assertFalse(hasattr(old, "show_welcome_guide"))
+
+    def test_rebuilding_a_panel_does_not_change_any_number(self):
+        video = self.app.video_section
+        before = {c.key: c.ref_number for c in self.chips()}
+        for _ in range(3):
+            video._render_loading("clip.mp4")
+            video._render_idle()
+        self.pump(0.2)
+        after = {c.key: c.ref_number for c in self.chips()}
+        self.assertEqual({k: v for k, v in after.items() if k in before}, before)
+        self.assertEqual(set(after), set(before))
+
+    def test_numbers_are_written_down_and_survive_a_restart(self):
+        import json
+        import os
+        self.devtools.flush_codes()
+        self.assertTrue(os.path.exists(self.devtools.TABLE_PATH))
+        with open(self.devtools.TABLE_PATH, encoding="utf-8") as handle:
+            saved = json.load(handle)["codes"]
+        select_video = [c for c in self.chips() if c.key == "button:SELECT_VIDEO"][0].ref_number
+        self.assertEqual(saved["button:SELECT_VIDEO"], select_video)
+        self.devtools.reset_code_table()                       # "restart": forget memory, re-read the file
+        self.assertEqual(self.devtools.code_for("button:SELECT_VIDEO"), select_video)
+        newest = self.devtools.code_for("button:A_BRAND_NEW_ELEMENT")
+        self.assertEqual(newest, max(saved.values()) + 1, "new elements take the next never-used number")
+        self.assertEqual(self.devtools.code_for("button:A_BRAND_NEW_ELEMENT"), newest)
+
+    def test_a_damaged_table_file_is_tolerated(self):
+        helpers.write_text(self.devtools.TABLE_PATH, '{"codes": {"button:A": 5, "button:B": 5, "button:C": "x", "button:D": -2, "button:E": 7}}')
+        self.devtools.reset_code_table()
+        self.assertEqual(self.devtools.code_for("button:A"), 5)
+        self.assertNotEqual(self.devtools.code_for("button:B"), 5, "a number is never handed to two elements")
+        self.assertEqual(self.devtools.code_for("button:E"), 7)
+        helpers.write_text(self.devtools.TABLE_PATH, "not json at all")
+        self.devtools.reset_code_table()
+        self.assertEqual(self.devtools.code_for("button:X"), 1)
+
+    def test_a_table_that_cannot_be_saved_does_not_break_anything(self):
+        self.devtools.code_for("button:UNSAVED")
+        with mock.patch.object(self.devtools, "atomic_write_json", side_effect=OSError("read-only")):
+            self.devtools.flush_codes()          # must not raise
+        self.assertEqual(self.devtools.code_for("button:UNSAVED"), self.devtools.code_for("button:UNSAVED"))
+
+    def test_error_codes_copy_with_their_letter_and_a_space(self):
+        chip = self.devtools.error_label(self.app.pages["SETTINGS"], self.app, {"danger": "#FF5C5C", "text_secondary": "#999999"}, "SOME_FAILURE", "SETTINGS")
+        self.assertEqual(chip.copy_text, f"E{chip.ref_number} ")
+        chip.destroy()
 
 
 if __name__ == "__main__":

@@ -42,9 +42,9 @@ class UiTestCase(unittest.TestCase):
 
         self.state_dir = helpers.isolate_app_state(self)
         self.errors = []
+        self.real_show_error, self.real_show_info = dialogs.show_error, dialogs.show_info
         self.dialogs = mock.MagicMock(name="dialogs")
-        self.dialogs.ask_yes_no.return_value = True
-        for name in ("show_error", "show_info", "ask_yes_no"):
+        for name in ("show_error", "show_info"):
             patcher = mock.patch.object(dialogs, name, getattr(self.dialogs, name))
             patcher.start()
             self.addCleanup(patcher.stop)

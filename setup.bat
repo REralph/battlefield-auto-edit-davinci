@@ -17,7 +17,7 @@ if not exist ".venv\Scripts\python.exe" (
 echo Installing the libraries (this can take a few minutes the first time) ...
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt || goto failed
 echo.
-echo Setup finished. Start BF5 Auto Marker with run.bat
+echo Setup finished. Start BF5 Edit Tool with run.bat
 pause
 exit /b 0
 

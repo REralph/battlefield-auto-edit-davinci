@@ -8,7 +8,7 @@ from unittest import mock
 from tests import helpers  # noqa: F401  (also puts the project root on sys.path)
 from data import safe_io
 from data.config import MARKER_COLORS, AppConfig, load_config, save_config
-from core import crash_log
+from core import app_log
 
 
 class AppConfigValidation(unittest.TestCase):
@@ -131,16 +131,16 @@ class SafeIo(unittest.TestCase):
 class CrashLog(unittest.TestCase):
     def test_log_is_capped_by_rotating_to_a_previous_file(self):
         path = os.path.join(helpers.make_temp_dir(self), "crash_log.txt")
-        with mock.patch.object(crash_log, "MAX_BYTES", 2000):
+        with mock.patch.object(app_log, "MAX_BYTES", 2000):
             for i in range(60):
-                self.assertTrue(crash_log.log_exception_text(f"error number {i}\n" + "x" * 100, path))
+                self.assertTrue(app_log.log_exception_text(f"error number {i}\n" + "x" * 100, path))
         previous = os.path.join(os.path.dirname(path), "crash_log.previous.txt")
         self.assertTrue(os.path.isfile(previous), "an over-size log is rotated, not grown forever")
         self.assertLess(os.path.getsize(path), 2000 + 300)
         self.assertIn("error number 59", helpers.read_text(path), "the newest report is always kept")
 
     def test_logging_never_raises(self):
-        self.assertFalse(crash_log.log_exception_text("x", os.path.join(os.devnull, "nope", "crash.txt")))
+        self.assertFalse(app_log.log_exception_text("x", os.path.join(os.devnull, "nope", "crash.txt")))
 
 
 if __name__ == "__main__":

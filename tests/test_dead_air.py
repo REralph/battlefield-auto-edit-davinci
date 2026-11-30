@@ -14,7 +14,8 @@ import numpy as np
 from data.config import AppConfig
 from data.detection import Event
 from resolve.resolve_controller import (
-    CutTimelineResult, ResolveCutError, create_cut_timeline, find_source_media_item,
+    CutTimelineResult, ResolveCutError, ResolveRenderError, create_cut_timeline, find_source_media_item,
+    find_timeline_by_name, render_timeline_to_file,
 )
 from tests import helpers
 from video import seam_finder
@@ -294,8 +295,9 @@ class FakeTimelineItem:
 
 
 class FakeBuiltTimeline:
-    def __init__(self, items):
+    def __init__(self, items, name="built"):
         self._items = items
+        self._name = name
 
     def GetItemListInTrack(self, kind, index):
         if self._items is RuntimeError:
@@ -303,7 +305,7 @@ class FakeBuiltTimeline:
         return self._items if (kind, index) == ("video", 1) else []
 
     def GetName(self):
-        return "built"
+        return self._name
 
 
 class FakeCurrentTimeline:
@@ -327,13 +329,14 @@ class FakeMediaPool:
         self.verify_fails = verify_fails
         self.calls = []
         self.current = None
+        self.timelines = []
 
     def GetRootFolder(self):
         return self.root
 
-    def _build(self, infos):
+    def _build(self, infos, name="built"):
         items = [FakeTimelineItem(i["mediaPoolItem"], i["endFrame"] - i["startFrame"] + 1 - self.off_by) for i in infos]
-        return FakeBuiltTimeline(RuntimeError if self.verify_fails else items)
+        return FakeBuiltTimeline(RuntimeError if self.verify_fails else items, name)
 
     def CreateTimelineFromClips(self, name, infos):
         self.calls.append(("from_clips", name, infos))
@@ -342,14 +345,17 @@ class FakeMediaPool:
         if self.from_clips == "none" or name in self.existing:
             return None
         self.existing.add(name)
-        return self._build(infos)
+        timeline = self._build(infos, name)
+        self.timelines.append(timeline)
+        return timeline
 
     def CreateEmptyTimeline(self, name):
         self.calls.append(("empty", name))
         if name in self.existing:
             return None
         self.existing.add(name)
-        self.current = FakeBuiltTimeline([])
+        self.current = FakeBuiltTimeline([], name)
+        self.timelines.append(self.current)
         return self.current
 
     def AppendToTimeline(self, infos):
@@ -361,15 +367,88 @@ class FakeMediaPool:
 
 
 class FakeCutProject:
+    """A Resolve project: its media pool, its timelines and a scriptable render queue (Deliver page)."""
+
     def __init__(self, pool):
         self.pool = pool
         self.set_current = []
+        # --- render queue ---
+        self.render_formats = {"MP4": "mp4", "QuickTime": "mov"}
+        self.render_codecs = {"mp4": {"H.264": "H264", "H.265": "H265"}, "mov": {"ProRes 422": "ProRes422"}}
+        self.current_format = {"format": "mov", "codec": "ProRes422"}
+        self.set_timeline_ok = True
+        self.settings_ok = True
+        self.quality_ok = True
+        self.job_id = "job-1"
+        self.start_ok = True
+        self.status_script = [("Rendering", 10), ("Rendering", 55), ("Complete", 100)]
+        self.write_output = True
+        self.in_progress = True
+        self.render_calls = []
+        self.settings_seen = []
+        self.format_history = []
+        self.stopped = 0
+        self._status_calls = 0
+        self._target = None
 
     def GetMediaPool(self):
         return self.pool
 
     def SetCurrentTimeline(self, timeline):
         self.set_current.append(timeline)
+        return self.set_timeline_ok
+
+    def GetTimelineCount(self):
+        return len(self.pool.timelines)
+
+    def GetTimelineByIndex(self, index):
+        return self.pool.timelines[index - 1]
+
+    def GetRenderFormats(self):
+        return dict(self.render_formats)
+
+    def GetRenderCodecs(self, render_format):
+        return dict(self.render_codecs.get(render_format, {}))
+
+    def GetCurrentRenderFormatAndCodec(self):
+        return dict(self.current_format)
+
+    def SetCurrentRenderFormatAndCodec(self, render_format, codec):
+        self.format_history.append((render_format, codec))
+        self.current_format = {"format": render_format, "codec": codec}
+        return True
+
+    def SetRenderSettings(self, settings):
+        self.settings_seen.append(dict(settings))
+        if not self.settings_ok or ("VideoQuality" in settings and not self.quality_ok):
+            return False
+        self._target = settings
+        return True
+
+    def AddRenderJob(self):
+        self.render_calls.append("add")
+        return self.job_id
+
+    def StartRendering(self, *args, **kwargs):
+        self.render_calls.append("start")
+        return self.start_ok
+
+    def IsRenderingInProgress(self):
+        return self.in_progress
+
+    def StopRendering(self):
+        self.stopped += 1
+
+    def GetRenderJobStatus(self, job_id):
+        script = self.status_script
+        status, percent = script[min(self._status_calls, len(script) - 1)] if script else ("", 0)
+        self._status_calls += 1
+        if status == "Complete" and self.write_output and self._target:
+            extension = self.current_format["format"]
+            path = os.path.join(self._target["TargetDir"], f"{self._target['CustomName']}.{extension}")
+            with open(path, "wb") as handle:
+                handle.write(b"x" * 123456)
+        return {"JobStatus": status, "CompletionPercentage": percent} if status else {}
 
 
 class ResolveCutTests(unittest.TestCase):
@@ -454,6 +533,163 @@ class ResolveCutTests(unittest.TestCase):
         infos = pool.calls[0][2]
         self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(0, 599), (1200, 1499)])
         self.assertEqual(result.expected_frames, 600 + 300)
+
+
+# ----------------------------------------------------------------------
+class RenderTests(unittest.TestCase):
+    """render_timeline_to_file against a scriptable fake render queue (no waiting: sleep and clock are injected)."""
+
+    def setUp(self):
+        self.out = helpers.make_temp_dir(self)
+        self.project = FakeCutProject(FakeMediaPool(FakeFolder([])))
+        self.timeline = FakeBuiltTimeline([], "BF5 cut - game")
+        self.progress = []
+        self.now = [0.0]
+
+    def render(self, **kwargs):
+        def sleep(seconds):
+            self.now[0] += seconds
+
+        kwargs.setdefault("on_progress", lambda percent, status: self.progress.append((percent, status)))
+        return render_timeline_to_file(
+            self.project, self.timeline, self.out, "game - cut", sleep=sleep, clock=lambda: self.now[0], **kwargs,
+        )
+
+    def test_the_timeline_is_rendered_and_the_finished_file_is_found_on_disk(self):
+        outcome = self.render()
+        self.assertEqual(os.path.basename(outcome.path), "game - cut.mp4")
+        self.assertEqual(outcome.size_bytes, 123456)
+        self.assertEqual(outcome.format_note, "MP4 / H.264")
+        self.assertTrue(os.path.exists(outcome.path))
+        self.assertEqual(self.project.render_calls, ["add", "start"])
+        self.assertIn(self.timeline, self.project.set_current)
+
+    def test_the_render_settings_ask_for_everything_with_picture_and_sound(self):
+        self.render()
+        settings = self.project.settings_seen[0]
+        self.assertEqual(settings["TargetDir"], self.out)
+        self.assertEqual(settings["CustomName"], "game - cut")
+        self.assertTrue(settings["SelectAllFrames"] and settings["ExportVideo"] and settings["ExportAudio"])
+        self.assertEqual(settings["VideoQuality"], "High")
+
+    def test_mp4_h264_is_selected_and_the_projects_own_format_is_put_back(self):
+        self.render()
+        self.assertEqual(self.project.format_history[0], ("mp4", "H264"))
+        self.assertEqual(self.project.current_format, {"format": "mov", "codec": "ProRes422"}, "restored afterwards")
+
+    def test_progress_is_reported_and_never_goes_backwards(self):
+        self.project.status_script = [("Rendering", 10), ("Rendering", 40), ("Rendering", 30), ("Complete", 100)]
+        self.render()
+        percents = [p for p, _ in self.progress]
+        self.assertEqual(percents, sorted(percents))
+        self.assertEqual(percents[-1], 100.0)
+        self.assertTrue(any(s == "rendering" for _, s in self.progress))
+
+    def test_a_file_that_already_exists_is_never_overwritten(self):
+        existing = os.path.join(self.out, "game - cut.mp4")
+        helpers.write_text(existing, "precious")
+        outcome = self.render()
+        self.assertEqual(os.path.basename(outcome.path), "game - cut (2).mp4")
+        self.assertEqual(helpers.read_text(existing), "precious")
+
+    def test_without_mp4_h264_the_projects_own_settings_are_used_and_said(self):
+        self.project.render_formats = {"QuickTime": "mov"}
+        self.project.current_format = {"format": "mov", "codec": "ProRes422"}
+        outcome = self.render()
+        self.assertIn("project's own render settings", outcome.format_note)
+        self.assertEqual(self.project.format_history, [], "nothing was changed")
+        self.assertTrue(outcome.path.endswith(".mov"))
+        self.assertNotIn("VideoQuality", self.project.settings_seen[0])
+
+    def test_a_quality_setting_this_resolve_refuses_is_dropped_not_fatal(self):
+        self.project.quality_ok = False
+        outcome = self.render()
+        self.assertEqual(len(self.project.settings_seen), 2)
+        self.assertNotIn("VideoQuality", self.project.settings_seen[1])
+        self.assertTrue(os.path.exists(outcome.path))
+
+    def test_refused_settings_job_or_start_are_each_reported(self):
+        self.project.settings_ok = False
+        with self.assertRaisesRegex(ResolveRenderError, "refused the render settings"):
+            self.render()
+        self.project.settings_ok, self.project.job_id = True, ""
+        with self.assertRaisesRegex(ResolveRenderError, "render job"):
+            self.render()
+        self.project.job_id, self.project.start_ok = "job-1", False
+        with self.assertRaisesRegex(ResolveRenderError, "start the render"):
+            self.render()
+
+    def test_resolve_not_switching_to_the_timeline_is_reported(self):
+        self.project.set_timeline_ok = False
+        with self.assertRaisesRegex(ResolveRenderError, "switch to the cut timeline"):
+            self.render()
+
+    def test_cancelling_stops_resolve_and_restores_the_format(self):
+        self.project.status_script = [("Rendering", 20)]
+        calls = {"n": 0}
+
+        def cancel_after_two_polls():
+            calls["n"] += 1
+            return calls["n"] > 2
+
+        with self.assertRaisesRegex(ResolveRenderError, "cancelled"):
+            self.render(should_cancel=cancel_after_two_polls)
+        self.assertEqual(self.project.stopped, 1)
+        self.assertEqual(self.project.current_format, {"format": "mov", "codec": "ProRes422"})
+
+    def test_a_failed_job_is_reported_and_the_format_still_restored(self):
+        self.project.status_script = [("Rendering", 5), ("Failed", 5)]
+        with self.assertRaisesRegex(ResolveRenderError, "failed"):
+            self.render()
+        self.assertEqual(self.project.current_format, {"format": "mov", "codec": "ProRes422"})
+
+    def test_a_job_cancelled_inside_resolve_is_reported(self):
+        self.project.status_script = [("Rendering", 5), ("Cancelled", 5)]
+        with self.assertRaisesRegex(ResolveRenderError, "cancelled in Resolve"):
+            self.render()
+
+    def test_complete_without_a_file_on_disk_is_not_success(self):
+        self.project.write_output = False
+        with self.assertRaisesRegex(ResolveRenderError, "no video named"):
+            self.render()
+
+    def test_an_empty_file_is_not_success_either(self):
+        self.project.write_output = False
+        helpers.write_text(os.path.join(self.out, "game - cut.mp4"), "")
+        # the pre-existing empty file makes the stem "taken", so the render targets "game - cut (2)": nothing appears
+        with self.assertRaisesRegex(ResolveRenderError, "no video named"):
+            self.render()
+
+    def test_a_job_that_never_starts_is_reported_instead_of_waiting_forever(self):
+        self.project.status_script = [("Ready", 0)]
+        self.project.in_progress = False
+        with self.assertRaisesRegex(ResolveRenderError, "never started"):
+            self.render()
+
+    def test_missing_status_fields_are_tolerated_until_it_finishes(self):
+        self.project.status_script = [("", 0), ("", 0), ("Rendering", 50), ("Complete", 100)]
+        self.assertTrue(os.path.exists(self.render().path))
+
+    def test_timelines_are_found_by_name(self):
+        pool = self.project.pool
+        first, second = FakeBuiltTimeline([], "A"), FakeBuiltTimeline([], "B")
+        pool.timelines = [first, second]
+        self.assertIs(find_timeline_by_name(self.project, "B"), second)
+        self.assertIsNone(find_timeline_by_name(self.project, "C"))
+
+    def test_the_folder_is_created_if_it_does_not_exist(self):
+        deeper = os.path.join(self.out, "a", "b")
+        outcome = render_timeline_to_file(
+            self.project, self.timeline, deeper, "game - cut", sleep=lambda s: None, clock=lambda: 0.0,
+        )
+        self.assertTrue(outcome.path.startswith(deeper))
+
+    def test_create_cut_timeline_makes_the_new_timeline_current_and_hands_it_back(self):
+        clip = FakeClip(r"C:\Videos\BF5\game.mkv")
+        project = FakeCutProject(FakeMediaPool(FakeFolder([clip])))
+        result = create_cut_timeline(project, FakeCurrentTimeline(), r"C:\Videos\BF5\game.mkv", [(0, 99)], "cut")
+        self.assertIs(project.set_current[-1], result.timeline)
+        self.assertEqual(result.timeline.GetName(), "cut")
 
 
 # ----------------------------------------------------------------------

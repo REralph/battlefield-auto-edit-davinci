@@ -12,7 +12,7 @@ from unittest import mock
 
 import cv2
 
-import core.crash_log as crash_log
+import core.app_log as app_log
 import data.config as config_module
 from core.session import ReferenceImage
 from data.config import AppConfig, load_config
@@ -90,7 +90,7 @@ class AnalysisFlow(AnalysisReadyCase):
             self.assertTrue(os.path.isfile(os.path.join(self.out_dir, name)), name)
         self.assertEqual(len(json.loads(helpers.read_text(os.path.join(self.out_dir, "detections.json")))), 2)
         self.assertIn("Analysis complete. 2 events", helpers.read_text(os.path.join(self.out_dir, "analysis_log.txt")))
-        self.assertIn("2 marker(s) found", " ".join(self.texts(self.app.pages["WORKFLOW"].analyse_section.progress_panel)))
+        self.assertIn("2 marker(s) found", " ".join(self.texts(self.app.analyse_section.progress_panel)))
 
     def test_preview_page_lists_every_event_and_renders_it(self):
         self.run_analysis()
@@ -106,7 +106,7 @@ class AnalysisFlow(AnalysisReadyCase):
 
     def test_sending_to_resolve_places_one_marker_per_event_at_the_start_frame(self):
         self.run_analysis()
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         before = len(self.toplevels())
         resolve.send_now()
         self.wait_for(lambda: "✓ MARKERS CREATED" in self.texts(resolve.send_markers_frame), 15, "send result")
@@ -117,7 +117,7 @@ class AnalysisFlow(AnalysisReadyCase):
 
     def test_a_second_click_while_sending_sends_nothing_extra(self):
         self.run_analysis()
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         resolve.send_now()
         resolve.send_now()
         self.assertFalse(self.app.send_markers(), "app-level guard as well")
@@ -147,7 +147,7 @@ class AnalysisFlow(AnalysisReadyCase):
 
     def test_resolve_not_running_gives_a_message_and_retry_works(self):
         self.run_analysis()
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         from resolve.resolve_controller import ResolveConnectionError
 
         def boom():
@@ -179,30 +179,36 @@ class AnalysisFlow(AnalysisReadyCase):
         self.assertEqual([e.event_number for e in self.app.events], [1, 2])
         self.assertIsNone(self.app.selected_index)
 
+    def test_an_analysis_run_is_recorded_in_the_log(self):
+        self.run_analysis()
+        logged = helpers.read_text(app_log.APP_LOG_PATH)
+        self.assertIn("| EVENT   | analysis.start video=", logged)
+        self.assertRegex(logged, r"\| EVENT   \| analysis\.finish events=2 kills=\d+ seconds=[\d.]+")
+
 
 class AnalysisFailures(AnalysisReadyCase):
-    def test_output_folder_that_cannot_be_created_offers_to_carry_on(self):
-        self.dialogs.ask_yes_no.return_value = False
+    def test_output_folder_that_cannot_be_created_carries_on_with_a_notice_not_a_pop_up(self):
         with mock.patch("ui.main_window.get_output_dir", side_effect=OSError("There is not enough space on the disk")):
-            self.assertFalse(self.app.start_analysis(), "declining stops it cleanly")
-            self.assertFalse(self.app.analysis_running)
-            self.assertIn("space", self.dialogs.ask_yes_no.call_args.args[3])
-
-            self.dialogs.ask_yes_no.return_value = True
-            self.assertTrue(self.app.start_analysis())
+            self.assertTrue(self.app.start_analysis(), "it carries on without result files")
             self.wait_for(lambda: not self.app.analysis_running, 120, "analysis")
         self.pump(0.2)
+        level, title, text = self.app.last_notice
+        self.assertEqual(level, "warning")
+        self.assertIn("space", text)
+        self.assertEqual(self.toplevels(), [], "no pop-up window")
+        self.assertIn("Result files can't be saved", helpers.read_text(app_log.APP_LOG_PATH))
         self.assertEqual(len(self.app.events), 2, "the markers are found even without result files")
         self.assertTrue(self.app.last_analysis_completed)
         self.assertEqual(os.listdir(self.out_dir), [])
 
     def test_failing_to_write_result_files_still_completes_the_analysis(self):
+        self.app.show_page("BOOKMARKING")          # the page the analysis is run from
         with mock.patch("ui.main_window.write_csv", side_effect=OSError("disk full")):
             self.run_analysis()
         self.assertTrue(self.app.last_analysis_completed)
         self.assertEqual(len(self.app.events), 2)
         self.assertIn("RESULT FILES NOT SAVED", self.error_dialog_titles())
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         self.assertTrue(any("Markers ready: 2" in t for t in self.texts(resolve.send_markers_frame)))
 
     def test_log_write_failures_never_abort_the_scan(self):
@@ -230,7 +236,7 @@ class AnalysisFailures(AnalysisReadyCase):
     def test_cannot_replace_the_video_while_analysing(self):
         self.assertTrue(self.app.start_analysis())
         self.assertFalse(self.app.start_loading_video(synthetic_clip()))
-        page = self.app.pages["WORKFLOW"].video_section
+        page = self.app.video_section
         page._handle_selected_path(synthetic_clip())
         self.assertTrue(self.dialogs.show_info.called)
         self.app.cancel_analysis()
@@ -238,16 +244,63 @@ class AnalysisFailures(AnalysisReadyCase):
 
 
 class QueueAndVideoLoading(UiTestCase):
-    def test_every_page_is_reachable_and_only_the_visible_one_is_mapped(self):
-        for name in ("CALIBRATE", "SETTINGS", "PREVIEW", "WORKFLOW"):
+    def test_every_page_is_reachable_and_only_the_visible_screen_is_mapped(self):
+        screens = self.app._screens
+        self.assertEqual(set(screens), {"UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS", "CALIBRATION", "PREVIEW"})
+        for name in ("SETTINGS", "PREVIEW", "CALIBRATION", "EDITING", "BOOKMARKING", "UPLOAD"):
             self.app.show_page(name)
             self.pump(0.15)
-            self.assertEqual([n for n, p in self.app.pages.items() if p.winfo_ismapped()], [name])
+            self.assertEqual([n for n, p in screens.items() if p.winfo_ismapped()], [name])
+    def test_the_four_tabs_and_the_pages_that_are_not_tabs(self):
+        import ui.main_window as main_window
+        self.assertEqual(main_window.NAV_ITEMS, ["UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"])
+        self.assertEqual(list(self.app.nav_buttons), main_window.NAV_ITEMS)
+        self.assertEqual(self.app.current_page_name, "UPLOAD", "the app opens on the first tab")
+        self.app.nav_buttons["EDITING"].invoke()
+        self.pump(0.2)
+        self.assertEqual(self.app.current_page_name, "EDITING")
+        self.assertTrue(self.app.pages["EDITING"].winfo_ismapped())
 
-    def test_the_video_drop_zone_spans_the_full_width_of_its_stage_but_stays_low(self):
-        video = self.app.pages["WORKFLOW"].video_section
+    def test_the_gear_opens_calibration_which_keeps_the_bookmarking_tab_lit(self):
+        self.app.show_page("BOOKMARKING")
+        self.pump(0.2)
+        self.app.bookmark_page.gear_btn.invoke()
         self.pump(0.3)
-        body = video.master                      # the stage card's body: the width the zone should fill
+        self.assertTrue(self.app.pages["CALIBRATION"].winfo_ismapped())
+        self.assertEqual(self.app.nav_tabs.get(), "BOOKMARKING", "calibration belongs to the bookmarking step")
+        self.assertEqual(self.app.current_page_name, "BOOKMARKING")
+        self.app.show_page("PREVIEW")
+        self.assertEqual(self.app.nav_tabs.get(), "BOOKMARKING")
+
+    def test_the_old_page_names_still_open_the_page_that_replaced_them(self):
+        for old, new in (("WORKFLOW", "BOOKMARKING"), ("EDIT", "EDITING"), ("CALIBRATE", "CALIBRATION"), ("ANALYSE", "BOOKMARKING")):
+            self.app.show_page(old)
+            self.pump(0.15)
+            self.assertTrue(self.app.pages[new].winfo_ismapped(), old)
+            self.assertIs(self.app.pages[old], self.app.pages[new])
+    def test_the_upload_tab_is_only_a_big_drop_box(self):
+        texts = self.texts(self.app.upload_page)
+        self.assertIn("DRAG YOUR VIDEO HERE", texts)
+        self.assertIn("SELECT VIDEO", texts)
+        for absent in ("START BOOKMARKING", "SEND", "BOOKMARKING", "CALIBRATION"):
+            self.assertFalse(any(absent in t for t in texts if t != "UPLOAD"), f"{absent!r} does not belong on UPLOAD")
+        self.assertGreater(self.app.video_section.drop_zone.winfo_height(), 400, "the box fills the page")
+
+    def test_the_bookmarking_tab_has_the_bookmark_button_a_shaded_send_button_a_gear_and_a_resolve_status_button(self):
+        self.app.show_page("BOOKMARKING")
+        self.pump(0.3)
+        page = self.app.bookmark_page
+        self.assertIn("NO VIDEO YET", self.texts(page), "nothing uploaded yet: a pointer to UPLOAD, not an error")
+        self.assertIn("GO TO UPLOAD", self.texts(page))
+        self.assertEqual(str(self.app.resolve_section.send_btn.cget("state")), "disabled", "shaded until there are markers")
+        self.assertIn("SEND 0 MARKERS TO RESOLVE", self.texts(page))
+        self.assertEqual(page.gear_btn.cget("text"), "\u2699")
+        self.wait_for(lambda: "Resolve connected" in page.resolve_status_btn.cget("text"), 5, "the Resolve status")
+        self.assertFalse(self.app.resolve_section.status_label.winfo_ismapped(), "no big connection panel, just the button")
+    def test_the_video_drop_zone_fills_the_upload_page_in_both_states_and_follows_the_window(self):
+        video = self.app.video_section
+        page = self.app.upload_page
+        self.pump(0.3)
         for state in ("idle", "loading", "idle"):
             if state == "loading":
                 video._render_loading("clip.mp4")
@@ -255,21 +308,18 @@ class QueueAndVideoLoading(UiTestCase):
                 video._render_idle()
             self.pump(0.2)
             zone_left, zone_right = video.drop_zone.winfo_rootx(), video.drop_zone.winfo_rootx() + video.drop_zone.winfo_width()
-            body_left, body_right = body.winfo_rootx(), body.winfo_rootx() + body.winfo_width()
-            self.assertLessEqual(abs(zone_left - body_left), 2, f"{state}: starts at the stage's left edge")
-            self.assertLessEqual(abs(zone_right - body_right), 2, f"{state}: reaches the stage's right edge")
-            self.assertLess(video.drop_zone.winfo_height(), 140, f"{state}: still compact in height")
-        # ...and it follows the window when it grows.
+            page_left, page_right = page.winfo_rootx(), page.winfo_rootx() + page.winfo_width()
+            self.assertLessEqual(abs((zone_left - page_left) - 28), 2, f"{state}: the page's 28 px margin on the left")
+            self.assertLessEqual(abs((page_right - zone_right) - 28), 2, f"{state}: ... and on the right")
+            self.assertGreater(video.drop_zone.winfo_height(), 400, f"{state}: a big box, not a strip")
         before = video.drop_zone.winfo_width()
         self.root.geometry("1500x860")
         self.pump(0.6)
         self.assertGreater(video.drop_zone.winfo_width(), before + 100)
-
-    def test_workflow_page_has_no_title_or_tagline(self):
-        texts = self.texts(self.app.pages["WORKFLOW"])
-        self.assertNotIn("WORKFLOW", texts)
+    def test_upload_page_has_a_title_and_one_line_of_help_only(self):
+        texts = self.texts(self.app.upload_page)
+        self.assertIn("UPLOAD", texts)
         self.assertFalse(any("Load a clip" in t for t in texts))
-
     def test_shutdown_stops_the_windows_own_timers_and_is_safe_to_repeat(self):
         self.pump(0.3)
         self.assertIsNotNone(self.app._poll_job, "queue polling is running")
@@ -296,14 +346,22 @@ class QueueAndVideoLoading(UiTestCase):
         self.app.post_to_main(lambda: ran.append("later still"))
         self.wait_for(lambda: len(ran) == 2, 5, "polling to continue")
         self.assertEqual(self.dialogs.show_error.call_count, 1)
-        self.assertIn("handler bug", helpers.read_text(crash_log.CRASH_LOG_PATH))
+        self.assertIn("handler bug", helpers.read_text(app_log.APP_LOG_PATH))
 
     def test_the_same_kind_of_failure_only_pops_one_dialog(self):
         for _ in range(3):
             self.app.post_to_main(lambda: 1 / 0)
         self.pump(0.6)
         self.assertEqual(self.dialogs.show_error.call_count, 1)
-        self.assertEqual(helpers.read_text(crash_log.CRASH_LOG_PATH).count("ZeroDivisionError"), 3, "but all are logged")
+        self.assertEqual(helpers.read_text(app_log.APP_LOG_PATH).count("ZeroDivisionError"), 3, "but all are logged")
+
+    def test_loading_a_video_is_recorded_in_the_log(self):
+        path = synthetic_clip()
+        self.assertTrue(self.app.start_loading_video(path))
+        self.wait_for(lambda: not self.app._video_loading, 20, "the video to load")
+        self.pump(0.2)
+        logged = helpers.read_text(app_log.APP_LOG_PATH)
+        self.assertRegex(logged, r"\| EVENT   \| video\.loaded file=\S+ seconds=\d+ fps=[\d.]+ size=320x240 megabytes=\d+")
 
     def test_unreadable_video_clears_the_loading_state_and_says_why(self):
         bad = os.path.join(self.state_dir, "broken.mkv")
@@ -324,14 +382,21 @@ class QueueAndVideoLoading(UiTestCase):
         self.assertTrue(self.app.start_loading_video(synthetic_clip()), "the app is not stuck on 'Loading...'")
         self.wait_for(lambda: not self.app._video_loading, 10, "second load")
 
-    def test_loading_a_video_resets_events_but_stays_on_the_workflow_page(self):
-        self.app.events.append(object())
-        self.app.start_loading_video(synthetic_clip())
-        self.wait_for(lambda: self.app.session.is_loaded and not self.app._video_loading, 10, "load")
-        self.pump(0.2)
+    def test_loading_a_video_resets_events_and_moves_on_to_the_bookmarking_tab(self):
+        self.assertEqual(self.app.current_page_name, "UPLOAD")
+        self.assertTrue(self.app.start_loading_video(synthetic_clip()))
+        self.wait_for(lambda: not self.app._video_loading, 20, "the video to load")
+        self.pump(0.3)
         self.assertEqual(self.app.events, [])
-        self.assertEqual(self.app.current_page_name, "WORKFLOW")
+        self.assertEqual(self.app.current_page_name, "BOOKMARKING", "dropping a video takes you straight to the next tab")
+        self.assertTrue(self.app.pages["BOOKMARKING"].winfo_ismapped())
 
+    def test_loading_a_video_from_another_tab_does_not_yank_you_away(self):
+        self.app.show_page("SETTINGS")
+        self.assertTrue(self.app.start_loading_video(synthetic_clip()))
+        self.wait_for(lambda: not self.app._video_loading, 20, "the video to load")
+        self.pump(0.3)
+        self.assertEqual(self.app.current_page_name, "SETTINGS")
     def test_not_ready_analysis_says_exactly_what_is_missing(self):
         readiness = self.app.check_analysis_readiness()
         self.assertEqual((readiness.ready, readiness.state), (False, "VIDEO_LOAD_ERROR"))
@@ -435,27 +500,29 @@ class ManualMarkerDialog(UiTestCase):
         dialog._confirm()
         self.assertEqual(got, [42.5])
 
-    def test_nan_infinity_negative_and_text_are_rejected_with_a_message(self):
+    def test_nan_infinity_negative_and_text_are_rejected_with_a_message_inside_the_dialog(self):
         dialog, got = self.open_dialog()
         for bad in ("nan", "inf", "-3", "abc", "", "1:2:3:4"):
             dialog.entry_var.set(bad)
+            dialog.error_label.configure(text="")
             dialog._confirm()
+            self.assertIn("couldn't be read", dialog.error_label.cget("text"), bad)
         self.assertEqual(got, [])
-        self.assertEqual(self.dialogs.show_error.call_count, 6)
+        self.assertEqual(self.dialogs.show_error.call_count, 0, "no second pop-up on top of the form")
         dialog.destroy()
 
-    def test_a_time_after_the_end_of_the_video_is_rejected(self):
+    def test_a_time_after_the_end_of_the_video_is_rejected_inside_the_dialog(self):
         dialog, got = self.open_dialog(max_seconds=60.0)
         dialog.entry_var.set("1:30")
         dialog._confirm()
         self.assertEqual(got, [])
-        self.assertIn("Timestamp Beyond The Video", self.error_dialog_titles())
+        self.assertIn("past the end of the video", dialog.error_label.cget("text"))
         dialog.destroy()
 
 
 class ResolvePageThreading(UiTestCase):
     def test_status_checks_report_back_on_the_main_thread_only(self):
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         main_thread = threading.get_ident()
         seen = []
         original = type(resolve)._apply_status
@@ -482,7 +549,7 @@ class ResolvePageThreading(UiTestCase):
         self.assertNotEqual(worker_threads[0], main_thread)
 
     def test_a_status_check_that_raises_becomes_a_disconnected_status(self):
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         with mock.patch("ui.pages.resolve_page.check_connection_status", side_effect=OSError("COM error")):
             resolve._refresh_status_async()
             self.wait_for(lambda: not resolve._status_check_running, 5, "check to finish")
@@ -490,7 +557,7 @@ class ResolvePageThreading(UiTestCase):
         self.assertIn("COM error", resolve.connection_detail_label.cget("text"))
 
     def test_reconnect_that_raises_still_ends_the_connecting_state(self):
-        resolve = self.app.pages["WORKFLOW"].resolve_section
+        resolve = self.app.resolve_section
         with mock.patch("ui.pages.resolve_page.run_full_diagnostic", side_effect=RuntimeError("boom")):
             resolve._on_reconnect()
             self.wait_for(lambda: resolve.reconnect_btn.cget("text") == "RECONNECT", 5, "reconnect to end")

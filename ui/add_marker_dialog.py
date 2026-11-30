@@ -38,23 +38,23 @@ class AddMarkerDialog(ctk.CTkToplevel):
         entry.pack(padx=16)
         entry.focus_set()
 
+        self.error_label = ctk.CTkLabel(
+            self, text="", text_color=colors["danger"], wraplength=260, justify="left", font=("Segoe UI", 11),
+        )
+        self.error_label.pack(padx=16, pady=(8, 0), anchor="w")
+
         ctk.CTkButton(
             self, text="Add", fg_color=colors["accent"], hover_color=colors["accent_hover"], command=self._confirm
-        ).pack(pady=20)
+        ).pack(pady=(10, 20))
 
     def _confirm(self) -> None:
         seconds = parse_timecode(self.entry_var.get())
         if seconds is None:
-            dialogs.show_error(
-                self, self.colors, "Invalid Timestamp", "That timestamp couldn't be read.",
-                what_to_do="Use mm:ss or hh:mm:ss, e.g. 1:23 or 01:23:45.",
-            )
+            self.error_label.configure(text="That timestamp couldn't be read. Use mm:ss or hh:mm:ss, e.g. 1:23 or 01:23:45.")
             return
         if self.max_seconds is not None and seconds > self.max_seconds:
-            dialogs.show_error(
-                self, self.colors, "Timestamp Beyond The Video",
-                f"That is past the end of the video ({format_seconds(self.max_seconds)}).",
-                what_to_do="Enter a time inside the video.",
+            self.error_label.configure(
+                text=f"That is past the end of the video ({format_seconds(self.max_seconds)}). Enter a time inside the video."
             )
             return
 

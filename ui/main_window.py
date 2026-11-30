@@ -32,11 +32,12 @@ from typing import List, Optional
 import customtkinter as ctk
 
 import core.calibration_store as calibration_store
+import ui.app_icon as app_icon
 import ui.devtools as devtools
 import ui.dialogs as dialogs
-from core.crash_log import log_exception_text
+from core import app_log
 from core.session import AppSession
-from data.config import AppConfig, load_config, save_config
+from data.config import AppConfig, load_config
 from data.detection import Event, SkullSighting
 from data.export import AnalysisLogger, get_output_dir, write_csv, write_json, write_txt
 from resolve.resolve_controller import (
@@ -46,32 +47,56 @@ from resolve.resolve_controller import (
     get_current_timeline,
     get_resolve,
 )
-from ui.pages.calibrate_page import CalibratePage
-from ui.pages.edit_page import EditPage
 from ui.pages.preview_page import PreviewPage
 from ui.pages.settings_page import SettingsPage
-from ui.pages.workflow_page import WorkflowPage
-from ui.welcome_dialog import show_welcome_dialog
+from ui.pages.bookmark_page import BookmarkPage
+from ui.pages.calibrate_page import CalibratePage
+from ui.pages.edit_page import EditPage
+from ui.pages.upload_page import UploadPage
 from ui.window_perf import DeferredPageScaling, ResizeFreezer
 from video.video_probe import VideoOpenError, seconds_to_timecode
 from video.video_scanner import ScanState
 from video.video_scanner import scan as scan_video
 
+# The same look as the YouTube Short scheduler: CustomTkinter's dark-blue theme -- grey window, darker cards,
+# blue buttons, and a row of tabs across the top.
 COLORS = {
-    "bg": "#121214",
-    "panel": "#1B1B1F",
-    "panel_alt": "#242429",
-    "border": "#2E2E34",
-    "text_primary": "#F2F2F0",
-    "text_secondary": "#9C9CA3",
-    "accent": "#FF5C39",
-    "accent_hover": "#FF7A57",
-    "accent_dim": "#3A2A25",
-    "success": "#3DDC84",
-    "danger": "#FF5C5C",
+    "bg": "#242424",
+    "panel": "#1A1A1A",
+    "panel_alt": "#2B2B2B",
+    "border": "#3A3A3A",
+    "text_primary": "#E5E5E5",
+    "text_secondary": "#A0A0A0",
+    "accent": "#1F6AA5",
+    "accent_hover": "#2A82C7",
+    "accent_dim": "#1B3A55",
+    "success": "#7FD17F",
+    "danger": "#E05A5A",
 }
 
-NAV_ITEMS = ["WORKFLOW", "EDIT", "CALIBRATE", "SETTINGS"]
+# The four tabs, in the order you work down them. CALIBRATION (the gear on BOOKMARKING) and PREVIEW (REVIEW MARKERS)
+# are pages too, but not tabs.
+NAV_ITEMS = ["UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"]
+
+# Names the app and its tests used before the tabs were split: each still opens the page that replaced it.
+_PAGE_ALIASES = {"WORKFLOW": "BOOKMARKING", "ANALYSE": "BOOKMARKING", "EDIT": "EDITING", "CALIBRATE": "CALIBRATION"}
+
+
+class _PageRegistry(dict):
+    """The pages by name; the old names (WORKFLOW, EDIT, CALIBRATE, ...) still find the page that replaced them."""
+
+    @staticmethod
+    def _real(key):
+        return _PAGE_ALIASES.get(key, key)
+
+    def __getitem__(self, key):
+        return super().__getitem__(self._real(key))
+
+    def __contains__(self, key):
+        return super().__contains__(self._real(key))
+
+    def get(self, key, default=None):
+        return super().get(self._real(key), default)
 
 _MSG_PROGRESS = "progress"
 _MSG_EVENT = "event"
@@ -111,7 +136,8 @@ class AnalysisReadiness:
 class MainWindow:
     def __init__(self, root: ctk.CTk):
         self.root = root
-        self.root.title("BF5 Auto Marker")
+        self.root.title("BF5 Edit Tool")
+        app_icon.apply(self.root)        # the V + bookmark icon on the title bar, taskbar and Alt-Tab
         self.root.geometry("1300x860")
         self.root.configure(fg_color=COLORS["bg"])
         self.root.minsize(1150, 780)
@@ -144,7 +170,7 @@ class MainWindow:
         self._sending_markers = False
         self._reported_handler_errors: set = set()
 
-        # WORKFLOW's stage indicator reads this to decide whether ANALYSIS/RESOLVE show as
+        # The BOOKMARKING / EDITING tabs read this to decide whether there is anything to work with:
         # "done"/"active" -- real state only: True only once a scan has actually finished
         # (regardless of how many markers it found), reset False the moment a new video loads
         # or a new scan starts, never left stale from a previous run.
@@ -165,7 +191,7 @@ class MainWindow:
 
         self.pages: dict = {}
         self.nav_buttons: dict = {}
-        self.current_page_name = "WORKFLOW"
+        self.current_page_name = "UPLOAD"
 
         # Reference codes (the REF CODES switch, top right): in memory only -- off at every start and
         # off again REFERENCE_CODES_SECONDS after being switched on. `_clock` is a seam for tests.
@@ -178,11 +204,10 @@ class MainWindow:
         self._clock = time.time
 
         self._build_shell()
+        dialogs.set_notifier(self.notify)      # every message for the user goes through the banner (no pop-ups)
         self._poll_queue()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-
-        if self.config.show_welcome_guide:
-            self.root.after(200, self._show_welcome_guide)
+        # No pop-ups at start-up, ever: the app opens straight onto UPLOAD.
 
     def _on_close(self) -> None:
         """Window closed: write any settings change still waiting for its debounced save, stop
@@ -191,17 +216,19 @@ class MainWindow:
         if settings is not None:
             settings.flush_pending_save()
         self.cancel_requested = True  # a running scan checks this between frames; its thread is a daemon
+        app_log.end_session()
+        dialogs.set_notifier(None)
         self.shutdown()
         self.root.destroy()
 
     def shutdown(self) -> None:
         """Cancel this window's own repeating timers (queue polling, the REF CODES countdown) so nothing
         is left scheduled against a window that is about to be destroyed. Safe to call twice."""
-        for page in self.pages.values():          # pages with their own timers/threads (EDIT: playback + search)
+        for page in self.pages.values():          # pages with their own timers/threads (EDITING: playback + search)
             stop = getattr(page, "shutdown", None)
             if callable(stop):
                 stop()
-        for attr in ("_poll_job", "_ref_codes_job"):
+        for attr in ("_poll_job", "_ref_codes_job", "_notice_job"):
             job = getattr(self, attr, None)
             setattr(self, attr, None)
             if job is not None:
@@ -231,6 +258,23 @@ class MainWindow:
     def video_session(self) -> AppSession:
         return self.session
 
+    # The page sections the controller talks to
+    @property
+    def video_section(self):
+        return self.upload_page.video_section
+
+    @property
+    def analyse_section(self):
+        return self.bookmark_page.analyse_section
+
+    @property
+    def resolve_section(self):
+        return self.bookmark_page.resolve_section
+
+    @property
+    def skull_setup(self):
+        return self.bookmark_page.skull_setup
+
     @property
     def events(self) -> List[Event]:
         return self.session.detections
@@ -244,28 +288,32 @@ class MainWindow:
     # ------------------------------------------------------------------
     def _build_shell(self) -> None:
         self._build_nav_bar()
+        self._build_notice_bar()
 
         self.content_frame = ctk.CTkFrame(self.root, fg_color=COLORS["bg"])
         self.content_frame.pack(fill="both", expand=True)
 
-        self.pages = {
-            "WORKFLOW": WorkflowPage(self.content_frame, self, COLORS),
-            "EDIT": EditPage(self.content_frame, self, COLORS),
-            "CALIBRATE": CalibratePage(self.content_frame, self, COLORS),
+        self.upload_page = UploadPage(self.content_frame, self, COLORS)
+        self.bookmark_page = BookmarkPage(self.content_frame, self, COLORS)
+        # Every full-window page: only the one being shown is ever placed (mapped); the others are unmapped, so
+        # resizing the window re-lays-out one page instead of all of them -- see show_page(). On a monitor change,
+        # hidden pages also skip the immediate DPI re-scale, and while the window edge is being dragged the visible
+        # page holds its size and re-flows once afterwards (ui/window_perf.py).
+        self._screens = {
+            "UPLOAD": self.upload_page,
+            "BOOKMARKING": self.bookmark_page,
+            "EDITING": EditPage(self.content_frame, self, COLORS),
             "SETTINGS": SettingsPage(self.content_frame, self, COLORS),
-            "PREVIEW": PreviewPage(self.content_frame, self, COLORS),  # reached via REVIEW, not a nav tab
+            "CALIBRATION": CalibratePage(self.content_frame, self, COLORS),  # the gear on BOOKMARKING, not a tab
+            "PREVIEW": PreviewPage(self.content_frame, self, COLORS),        # REVIEW MARKERS, not a tab
         }
-        # Only the page being shown is ever placed (mapped); the others are unmapped, so resizing
-        # the window re-lays-out one tab instead of all four -- see show_page(). On a monitor
-        # change, hidden tabs also skip the immediate DPI re-scale, and while the window edge is
-        # being dragged the visible tab holds its size and re-flows once afterwards
-        # (ui/window_perf.py).
+        self.pages = _PageRegistry(self._screens)
         self._visible_page = None
-        self._page_scaling = DeferredPageScaling(self.root, self.pages, lambda: self._visible_page)
+        self._page_scaling = DeferredPageScaling(self.root, self._screens, lambda: self._visible_page)
         self._page_scaling.install()
         self._resize_freezer = ResizeFreezer(self.root, lambda: self._visible_page)
 
-        self.show_page("WORKFLOW")
+        self.show_page("UPLOAD")
 
     def _build_nav_bar(self) -> None:
         header = ctk.CTkFrame(self.root, fg_color=COLORS["panel"], corner_radius=0, height=56)
@@ -273,21 +321,21 @@ class MainWindow:
         header.pack_propagate(False)
 
         ctk.CTkLabel(
-            header, text="BF5 AUTO MARKER", font=("Segoe UI", 15, "bold"), text_color=COLORS["text_primary"]
+            header, text="BF5 EDIT TOOL", font=("Segoe UI", 15, "bold"), text_color=COLORS["text_primary"]
         ).pack(side="left", padx=(20, 24))
 
-        nav_row = ctk.CTkFrame(header, fg_color="transparent")
-        nav_row.pack(side="left", fill="y")
-        for name in NAV_ITEMS:
-            btn = ctk.CTkButton(
-                nav_row, text=name, width=104, height=56, corner_radius=0, fg_color="transparent",
-                hover_color=COLORS["accent_dim"], text_color=COLORS["text_secondary"], font=("Segoe UI", 12, "bold"),
-                command=lambda n=name: self.show_page(n),
-            )
-            btn.pack(side="left")
-            self.nav_buttons[name] = btn
+        # The tab row: the same segmented tabs the YouTube Short scheduler uses.
+        self.nav_tabs = ctk.CTkSegmentedButton(
+            header, values=NAV_ITEMS, command=self.show_page, height=36, font=("Segoe UI", 13, "bold"),
+            selected_color=COLORS["accent"], selected_hover_color=COLORS["accent_hover"],
+            unselected_color=COLORS["panel_alt"], unselected_hover_color=COLORS["border"],
+            text_color=COLORS["text_primary"],
+        )
+        self.nav_tabs.pack(side="left", pady=10)
+        self.nav_buttons = dict(self.nav_tabs._buttons_dict)
+        for name, btn in self.nav_buttons.items():
             # The tab's reference code sits on the button itself (an overlay: no layout space).
-            self._tab_refs.append(devtools.tab_label(nav_row, self, COLORS, name, anchor=btn))
+            self._tab_refs.append(devtools.tab_label(header, self, COLORS, name, anchor=btn))
 
         # Top right: the REF CODES switch (+ how long until it turns itself off). Packed on the right
         # of the header, so the title and tabs on the left never move when it changes.
@@ -305,6 +353,71 @@ class MainWindow:
             ref_box, text="", width=64, anchor="e", font=("Consolas", 11), text_color=devtools.REF_COLOUR,
         )
         self.ref_codes_time_label.pack(side="right", padx=(0, 10))
+
+    # ------------------------------------------------------------------
+    # Notices: the one place messages for the user appear. No pop-up windows, ever.
+    # ------------------------------------------------------------------
+    _NOTICE_STYLES = {
+        "error": ("#3A1D1D", "#FF7A7A", None),
+        "warning": ("#3A2F1A", "#F2C14E", 30_000),
+        "info": (COLORS["panel_alt"], COLORS["text_primary"], 20_000),
+    }
+
+    def _build_notice_bar(self) -> None:
+        """A strip under the top bar that exists only while a message is showing."""
+        self.notice_bar = ctk.CTkFrame(self.root, corner_radius=0, fg_color=COLORS["panel_alt"])
+        self.notice_label = ctk.CTkLabel(
+            self.notice_bar, text="", anchor="w", justify="left", wraplength=1000, font=("Segoe UI", 12), cursor="hand2",
+        )
+        self.notice_label.pack(side="left", fill="x", expand=True, padx=(20, 8), pady=8)
+        self.notice_close = ctk.CTkButton(
+            self.notice_bar, text="\u2715", width=28, height=24, fg_color="transparent", hover_color=COLORS["accent_dim"],
+            text_color=COLORS["text_secondary"], command=self._hide_notice,
+        )
+        self.notice_close.pack(side="right", padx=(0, 14))
+        self.notice_label.bind("<Button-1>", lambda event: self._copy_notice())   # click = copy the full text
+        self._notice_visible = False
+        self._notice_job = None
+        self.last_notice = None
+
+    def notify(self, level: str, title: str, text: str) -> None:
+        """Shows a message in the banner. level: "error" (stays until dismissed), "warning" (30 s) or "info" (20 s).
+        Safe to call from any thread. The caller (or dialogs.show_error) is responsible for logging it."""
+        if threading.current_thread() is not threading.main_thread():
+            self.post_to_main(lambda: self.notify(level, title, text))
+            return
+        background, colour, timeout = self._NOTICE_STYLES.get(level, self._NOTICE_STYLES["info"])
+        self.last_notice = (level, title, text)
+        self.notice_bar.configure(fg_color=background)
+        self.notice_label.configure(
+            text=f"{title.upper()}  \u2014  {text}" if title else text, text_color=colour,
+            wraplength=max(300, self.root.winfo_width() - 110),
+        )
+        if not self._notice_visible:
+            self.notice_bar.pack(fill="x", side="top", before=self.content_frame)
+            self._notice_visible = True
+        if self._notice_job is not None:
+            self.root.after_cancel(self._notice_job)
+            self._notice_job = None
+        if timeout:
+            self._notice_job = self.root.after(timeout, self._hide_notice)
+
+    def _hide_notice(self) -> None:
+        if self._notice_job is not None:
+            try:
+                self.root.after_cancel(self._notice_job)
+            except tk.TclError:
+                pass
+            self._notice_job = None
+        if self._notice_visible:
+            self.notice_bar.pack_forget()
+            self._notice_visible = False
+
+    def _copy_notice(self) -> None:
+        if self.last_notice is not None:
+            level, title, text = self.last_notice
+            self.root.clipboard_clear()
+            self.root.clipboard_append(f"{title}: {text}")
 
     # ------------------------------------------------------------------
     # Reference codes (the REF CODES switch) and Developer Mode
@@ -352,21 +465,18 @@ class MainWindow:
                 on_changed()
 
     def show_page(self, name: str) -> None:
-        if name not in self.pages:
+        name = _PAGE_ALIASES.get(name, name)
+        if name not in self._screens:
             return
-        # PREVIEW isn't in the nav bar, so only recolor real nav buttons.
-        if name in self.nav_buttons:
-            self.current_page_name = name
-        for nav_name, btn in self.nav_buttons.items():
-            selected = nav_name == name
-            btn.configure(
-                fg_color=COLORS["accent"] if selected else "transparent",
-                text_color="#FFFFFF" if selected else COLORS["text_secondary"],
-            )
+        app_log.write("EVENT", f"page {name}")
+        # CALIBRATION and PREVIEW belong to the BOOKMARKING step, so that tab stays lit while they are open.
+        lit = name if name in NAV_ITEMS else "BOOKMARKING"
+        self.current_page_name = lit
+        self.nav_tabs.set(lit)
         for ref in self._tab_refs:  # a code sits on its tab, so it follows the tab's fill
             ref.retint()
 
-        page = self.pages[name]
+        page = self._screens[name]
         self._resize_freezer.thaw()
         if page is not self._visible_page:
             if self._visible_page is not None:
@@ -402,11 +512,17 @@ class MainWindow:
         except VideoOpenError as exc:
             self.msg_queue.put((_MSG_VIDEO_LOAD_ERROR, path, str(exc)))
         except Exception as exc:  # noqa: BLE001 - any other failure must still end the "Loading..." state
-            log_exception_text(traceback.format_exc())
+            app_log.log_exception_text(traceback.format_exc())
             self.msg_queue.put((_MSG_VIDEO_LOAD_ERROR, path, f"Unexpected error while opening the video: {exc}"))
 
     def _on_video_loaded(self, path: str) -> None:
         self._video_loading = False
+        meta = self.session.metadata
+        if meta is not None:
+            app_log.event(
+                "video.loaded", file=os.path.basename(path), seconds=round(meta.duration_seconds), fps=round(meta.fps, 2),
+                size=f"{meta.width}x{meta.height}", megabytes=round(meta.file_size_bytes / 1_000_000),
+            )
         self.output_dir = None
         self.events = []
         self.selected_index = None
@@ -414,16 +530,17 @@ class MainWindow:
         self.preview_needs_reset = True
         self.last_analysis_completed = False
         self._refresh_event_pages()
-        video_section = self.pages["WORKFLOW"].video_section
+        video_section = self.video_section
         if hasattr(video_section, "on_video_loaded"):
             video_section.on_video_loaded()
-        # No navigation here -- VIDEO is a stage on the same WORKFLOW page, not a separate page
-        # to leave; the ANALYSIS stage and stage indicator update in place via
-        # _refresh_event_pages() above.
+        # The video is in: straight on to the next tab, so dropping a recording is all the first tab ever asks for.
+        # (Only when the load started from UPLOAD -- loading never yanks you away from another page.)
+        if self.current_page_name == "UPLOAD":
+            self.show_page("BOOKMARKING")
 
     def _on_video_load_failed(self, path: str, error_message: str) -> None:
         self._video_loading = False
-        video_section = self.pages["WORKFLOW"].video_section
+        video_section = self.video_section
         if hasattr(video_section, "on_video_load_failed"):
             video_section.on_video_load_failed()
         dialogs.show_error(
@@ -479,8 +596,8 @@ class MainWindow:
         """Re-render the event views -- only the page on screen. A page that isn't showing is
         refreshed by its own on_show() when it's next opened; refreshing it now would decode video
         frames and rebuild widgets nobody can see, on every new event during a scan."""
-        for name in ("WORKFLOW", "EDIT", "PREVIEW"):
-            page = self.pages.get(name)
+        for name in ("UPLOAD", "BOOKMARKING", "EDITING", "PREVIEW"):
+            page = self._screens.get(name)
             if page is not None and page is self._visible_page and hasattr(page, "refresh"):
                 page.refresh()
 
@@ -521,8 +638,8 @@ class MainWindow:
                 False, "CALIBRATION_ERROR",
                 f"The saved reference image(s) {', '.join(oversized)} are larger than the "
                 "detection region, so they can never match -- this would silently produce zero "
-                "detections for those appearances across the entire video. Go to CALIBRATE and "
-                "run AUTO-DETECT FROM TEST FOOTAGE (or FIND SKULL POSITION) again.",
+                "detections for those appearances across the entire video. Open SKULL SETUP "
+                "(or CALIBRATION) and measure the skull again from a screenshot, or run AUTO-DETECT FROM TEST FOOTAGE.",
             )
         return AnalysisReadiness(True, "READY")
 
@@ -537,15 +654,12 @@ class MainWindow:
         region, aspect_mismatch = session.scaled_detection_region(session.width, session.height)
 
         if aspect_mismatch:
-            proceed = dialogs.ask_yes_no(
-                self.root, COLORS, "Video Resolution Doesn't Match Calibration",
-                "This video's aspect ratio is substantially different from the one you "
-                "calibrated on, so the saved skull location may not scale to the right part "
-                "of the frame. Confirm to analyse anyway, or Cancel and recalibrate on this "
-                "video first (CALIBRATE → SELECT SKULL AREA).",
+            message = (
+                "This video's shape is quite different from the one you calibrated on, so the saved skull location "
+                "may not line up with the kill feed. Analysing anyway; if kills are missed, recalibrate on this video."
             )
-            if not proceed:
-                return False
+            app_log.warning(f"Video resolution doesn't match calibration: {message}")
+            self.notify("warning", "Resolution doesn't match calibration", message)
 
         try:
             self.output_dir = get_output_dir(self.video_path)
@@ -555,14 +669,13 @@ class MainWindow:
             # markers themselves don't need them, so offer to carry on without rather than failing.
             self.output_dir = None
             self.logger = None
-            proceed = dialogs.ask_yes_no(
-                self.root, COLORS, "Result Files Can't Be Saved",
-                f"The folder for this video's result files could not be created:\n\n{exc}\n\n"
-                "Analyse anyway? The markers will still be found and can be sent to Resolve, but "
-                "kill_timestamps.csv / .txt, detections.json and the analysis log won't be written.",
+            message = (
+                f"The folder for this video's result files could not be created ({exc}). Analysing anyway: the markers "
+                "will still be found and can be sent to Resolve, but kill_timestamps.csv / .txt, detections.json and "
+                "the analysis log won't be written."
             )
-            if not proceed:
-                return False
+            app_log.warning(f"Result files can't be saved: {message}")
+            self.notify("warning", "Result files can't be saved", message)
         if self.logger:
             self.logger.log(f"Video: {self.video_path}")
             self.logger.log(
@@ -593,6 +706,11 @@ class MainWindow:
         )
         self.analysis_thread.start()
         self.analysis_worker_status = "RUNNING"
+        self._analysis_started_at = time.time()
+        app_log.event(
+            "analysis.start", video=os.path.basename(self.video_path), frames=session.metadata.frame_count,
+            sampling=self.config.frame_sampling, confidence=self.config.confidence_threshold,
+        )
         return True
 
     def cancel_analysis(self) -> None:
@@ -629,6 +747,11 @@ class MainWindow:
     def _on_analysis_complete(self) -> None:
         self.analysis_running = False
         self.analysis_worker_status = "STOPPED"
+        seconds = round(time.time() - getattr(self, "_analysis_started_at", time.time()), 1)
+        app_log.event(
+            "analysis.cancel" if self.cancel_requested else "analysis.finish", events=len(self.events),
+            kills=sum(e.skull_count for e in self.events), seconds=seconds,
+        )
 
         export_error = None
         if self.output_dir:
@@ -652,7 +775,7 @@ class MainWindow:
         # detected markers are valid and can be reviewed and sent to Resolve.
         self.preview_needs_reset = True
         self.last_analysis_completed = True
-        analyse_section = self.pages["WORKFLOW"].analyse_section
+        analyse_section = self.analyse_section
         analyse_section.on_analysis_complete()
         self._refresh_event_pages()
 
@@ -673,7 +796,7 @@ class MainWindow:
             if traceback_str:
                 self.logger.log(f"Traceback:\n{traceback_str}")
 
-        analyse_section = self.pages["WORKFLOW"].analyse_section
+        analyse_section = self.analyse_section
         if hasattr(analyse_section, "on_analysis_failed"):
             analyse_section.on_analysis_failed()
 
@@ -718,16 +841,6 @@ class MainWindow:
             self.msg_queue.put((_MSG_SEND_ERROR, f"Unexpected error while talking to Resolve: {exc}"))
 
     # ------------------------------------------------------------------
-    def _show_welcome_guide(self) -> None:
-        def dont_show_again() -> None:
-            self.config.show_welcome_guide = False
-            try:
-                save_config(self.config)
-            except OSError:
-                pass  # only a preference; it simply asks again next launch
-
-        show_welcome_dialog(self.root, COLORS, on_dont_show_again=dont_show_again)
-
     # ------------------------------------------------------------------
     # Main-thread queue polling (the only place worker results touch widgets)
     # ------------------------------------------------------------------
@@ -754,7 +867,7 @@ class MainWindow:
                 pass  # the window has been destroyed under us: nothing left to poll for
 
     def _report_handler_error(self, kind: str, exc: Exception) -> None:
-        log_exception_text(f"Error handling '{kind}' message:\n{traceback.format_exc()}")
+        app_log.log_exception_text(f"Error handling '{kind}' message:\n{traceback.format_exc()}")
         if kind in self._reported_handler_errors:
             return  # already told the user about this kind; the log has the rest
         self._reported_handler_errors.add(kind)
@@ -763,7 +876,7 @@ class MainWindow:
         try:
             dialogs.show_error(
                 self.root, COLORS, "UNEXPECTED ERROR", "Something went wrong while updating the screen.",
-                why=[str(exc)], what_to_do="The details were written to crash_log.txt. The app is still running.",
+                why=[str(exc)], what_to_do="The details are in app_log.txt. The app is still running.",
             )
         except Exception:  # noqa: BLE001 - reporting must never raise
             pass
@@ -776,7 +889,7 @@ class MainWindow:
             self._last_progress_wall_time = time.time()
             self._last_progress_frame = frame_index
             self.last_scan_state = scan_state
-            self.pages["WORKFLOW"].analyse_section.update_progress(percent, frame_index, events_so_far, kills_so_far)
+            self.analyse_section.update_progress(percent, frame_index, events_so_far, kills_so_far)
 
         elif kind == _MSG_EVENT:
             _, event = message
@@ -800,14 +913,20 @@ class MainWindow:
         elif kind == _MSG_SEND_DONE:
             _, result = message
             self._sending_markers = False
-            resolve_section = self.pages["WORKFLOW"].resolve_section
+            resolve_section = self.resolve_section
+            app_log.event(
+                "resolve.send.done" if result.all_created else "resolve.send.fail", created=result.created,
+                total=result.total, already=result.already_present,
+            )
             if hasattr(resolve_section, "on_send_result"):
                 resolve_section.on_send_result(result)
 
         elif kind == _MSG_SEND_ERROR:
             _, error_message = message
             self._sending_markers = False
-            resolve_section = self.pages["WORKFLOW"].resolve_section
+            app_log.error(f"Send to Resolve failed: {error_message}")
+            app_log.event("resolve.send.fail", reason="error")
+            resolve_section = self.resolve_section
             if hasattr(resolve_section, "on_send_error"):
                 resolve_section.on_send_error(error_message)
             else:

@@ -73,12 +73,7 @@ class AnalysePage(ctk.CTkFrame):
             top_row, text="No video selected.", font=("Segoe UI", 13), text_color=colors["text_secondary"]
         )
         self.video_name_label.pack(side="left")
-        devtools.dev_button(
-            top_row, self.app, colors, "CALIBRATE_SETTINGS", "ANALYSE", "ANALYSIS_CONTROLS",
-            text="CALIBRATE SETTINGS", fg_color=colors["panel_alt"], hover_color=colors["accent_dim"],
-            text_color=colors["text_secondary"], height=28, font=("Segoe UI", 11),
-            command=lambda: self.app.show_page("CALIBRATE"), pack_opts={"side": "right"},
-        )
+        # (The way into calibration is the gear in the BOOKMARKING page's top bar.)
 
         # Progress/status on the left, the live "what was just detected" preview beside it on the
         # right -- one compact block instead of two stacked ones.
@@ -105,7 +100,7 @@ class AnalysePage(ctk.CTkFrame):
         # can be diagnosed from these values alone.
         # Packed side="left" -- a compact single-row strip of tiny reference chips (hover/click
         # for the real field name+value) instead of one full row per field.
-        debug_row = ctk.CTkFrame(self, fg_color="transparent")
+        debug_row = ctk.CTkFrame(self, fg_color="transparent", height=0)   # empty unless Developer Mode is on
         debug_row.pack(fill="x", padx=pad, pady=(0, 8))
         _f = {"side": "left", "padx": (0, 6)}
         devtools.readout_label(debug_row, self.app, colors, "VIDEO_PATH", lambda: self.app.video_path or "(none)", pack_opts=_f)
@@ -198,21 +193,37 @@ class AnalysePage(ctk.CTkFrame):
         for child in self.progress_panel.winfo_children():
             child.destroy()
         ctk.CTkLabel(
-            self.progress_panel, text="✓ ANALYSIS READY", font=("Segoe UI", 13, "bold"), text_color=self.colors["success"]
+            self.progress_panel, text="✓ READY TO BOOKMARK", font=("Segoe UI", 13, "bold"), text_color=self.colors["success"]
         ).pack(anchor="w", padx=16, pady=(14, 2))
         ctk.CTkLabel(
-            self.progress_panel, text="Video and calibration are both ready.",
+            self.progress_panel, text="Your video and calibration are ready. Press the button to bookmark the kills.",
             text_color=self.colors["text_secondary"],
         ).pack(anchor="w", padx=16, pady=(0, 10))
         devtools.dev_button(
             self.progress_panel, self.app, self.colors, "ANALYSE_VIDEO", "ANALYSE", "ANALYSIS_CONTROLS",
-            text="ANALYSE VIDEO", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
-            command=self._start_analysis, pack_opts={"anchor": "w", "padx": 16, "pady": (0, 16)},
+            text="START BOOKMARKING", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            font=("Segoe UI", 14, "bold"), height=40, command=self._start_analysis,
+            pack_opts={"anchor": "w", "padx": 16, "pady": (0, 16)},
         )
 
     def _render_cannot_start(self, readiness) -> None:
         for child in self.progress_panel.winfo_children():
             child.destroy()
+        if readiness.state == "VIDEO_LOAD_ERROR" and not self.app.video_path:
+            # Nothing uploaded yet: not an error, just the next step.
+            ctk.CTkLabel(
+                self.progress_panel, text="NO VIDEO YET", font=("Segoe UI", 14, "bold"), text_color=self.colors["text_primary"]
+            ).pack(anchor="w", padx=16, pady=(14, 4))
+            ctk.CTkLabel(
+                self.progress_panel, text="Drop a recording on the UPLOAD tab and it will open here.",
+                text_color=self.colors["text_secondary"], wraplength=480, justify="left",
+            ).pack(anchor="w", padx=16, pady=(0, 10))
+            devtools.dev_button(
+                self.progress_panel, self.app, self.colors, "GO_TO_UPLOAD", "ANALYSE", "ANALYSIS_CONTROLS",
+                text="GO TO UPLOAD", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                command=lambda: self.app.show_page("UPLOAD"), pack_opts={"anchor": "w", "padx": 16, "pady": (0, 16)},
+            )
+            return
         title = _ERROR_TITLES.get(readiness.state, "ANALYSIS CANNOT START")
         ctk.CTkLabel(
             self.progress_panel, text=title, font=("Segoe UI", 14, "bold"), text_color=self.colors["danger"]
@@ -236,11 +247,24 @@ class AnalysePage(ctk.CTkFrame):
                 command=self._on_reload_video, pack_opts={"anchor": "w", "padx": 16, "pady": (0, 16)},
             )
         elif readiness.state == "CALIBRATION_ERROR":
+            buttons = ctk.CTkFrame(self.progress_panel, fg_color="transparent", height=0)
+            buttons.pack(anchor="w", padx=16, pady=(0, 16))
             devtools.dev_button(
-                self.progress_panel, self.app, self.colors, "GO_TO_CALIBRATE", "ANALYSE", "ANALYSIS_CONTROLS",
-                text="GO TO CALIBRATE", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
-                command=lambda: self.app.show_page("CALIBRATE"), pack_opts={"anchor": "w", "padx": 16, "pady": (0, 16)},
+                buttons, self.app, self.colors, "OPEN_SKULL_SETUP", "ANALYSE", "ANALYSIS_CONTROLS",
+                text="OPEN SKULL SETUP", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                command=self._on_open_skull_setup, pack_opts={"side": "left"},
             )
+            devtools.dev_button(
+                buttons, self.app, self.colors, "GO_TO_CALIBRATE", "ANALYSE", "ANALYSIS_CONTROLS",
+                text="OPEN CALIBRATION", fg_color=self.colors["panel_alt"], hover_color=self.colors["border"],
+                command=lambda: self.app.show_page("CALIBRATION"), pack_opts={"side": "left", "padx": (8, 0)},
+            )
+
+    def _on_open_skull_setup(self) -> None:
+        """Opens the SKULL SETUP drop-down at the top of this page, on whichever step is still missing."""
+        from ui.skull_setup_panel import AREA_TAB, IMAGES_TAB
+        session = self.app.session
+        self.app.skull_setup.expand(IMAGES_TAB if not session.reference_images else AREA_TAB)
 
     def _on_reload_video(self) -> None:
         if self.app.video_session.reload():
@@ -249,7 +273,7 @@ class AnalysePage(ctk.CTkFrame):
             dialogs.show_error(
                 self.app.root, self.colors, "RELOAD FAILED", "The video could not be reopened.",
                 why=["The file may have been moved, renamed, or deleted.", "Another program may be locking it."],
-                what_to_do="Select the video again from the VIDEO tab.",
+                what_to_do="Drop the video on the UPLOAD tab again.",
             )
             self.refresh()
 
@@ -336,7 +360,7 @@ class AnalysePage(ctk.CTkFrame):
         )
 
     def _send_to_resolve(self) -> None:
-        self.app.pages["WORKFLOW"].resolve_section.send_now()
+        self.app.resolve_section.send_now()
 
     # ------------------------------------------------------------------
     def on_show(self) -> None:

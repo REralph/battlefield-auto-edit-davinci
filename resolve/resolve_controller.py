@@ -13,9 +13,11 @@ Setup" section for the one-time setup on Windows.
 
 from __future__ import annotations
 
+import glob
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
@@ -103,6 +105,13 @@ def check_connection_status() -> ResolveStatus:
     SEND TO RESOLVE's pre-flight validation: Resolve running -> project open
     -> timeline open, each step checked explicitly and never raising.
     """
+    if _resolve_process_state() is False:
+        # scriptapp() is native code that blocks for about 4 seconds WITH Python's GIL held when Resolve is not
+        # running, which freezes the whole window (this check runs every 20 s on a worker thread). Looking for the
+        # process first costs a fraction of a second and releases the GIL, so only ask Resolve when it is there.
+        return ResolveStatus(
+            connected=False, detail="DaVinci Resolve does not appear to be running. Please open DaVinci Resolve first."
+        )
     try:
         resolve = get_resolve()
     except ResolveConnectionError as exc:
@@ -126,20 +135,28 @@ def check_connection_status() -> ResolveStatus:
     )
 
 
+def _resolve_process_state() -> Optional[bool]:
+    """True / False = Resolve.exe is / is not running; None = it could not be checked (then callers carry on as if
+    it might be). No console window flashes up, even when the app itself has none."""
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
+            capture_output=True, text=True, timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:  # noqa: BLE001 - can't verify -> unknown, never crash a status check
+        return None
+    if result.returncode != 0:
+        return None
+    return "Resolve.exe" in result.stdout
+
+
 def _is_resolve_process_running() -> bool:
     """
     Whether Resolve.exe is running at all, independent of whether its scripting API can be
     reached -- distinguishes "Resolve isn't open" from "Resolve is open but can't be scripted"
     (e.g. the free edition, which has no scripting API regardless of any code here).
     """
-    try:
-        result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
-            capture_output=True, text=True, timeout=5,
-        )
-        return "Resolve.exe" in result.stdout
-    except Exception:  # noqa: BLE001 - can't verify -> treat as unknown, never crash a diagnostic
-        return False
+    return _resolve_process_state() is True
 
 
 def _load_scripting_module():
@@ -276,8 +293,8 @@ def create_test_bookmark() -> ConnectionStepResult:
         return ConnectionStepResult("Test bookmark", False, str(exc))
 
     fps = _get_timeline_frame_rate(project, timeline)
-    label = "BF5 AUTO MARKER — CONNECTION TEST"
-    note = "Created by BF5 Auto Marker's TEST BOOKMARK button to confirm marker creation works. Safe to delete."
+    label = "BF5 EDIT TOOL — CONNECTION TEST"
+    note = "Created by BF5 Edit Tool's TEST BOOKMARK button to confirm marker creation works. Safe to delete."
 
     # AddMarker()'s frameId is an OFFSET from the timeline's own start (0 = first frame of the
     # timeline) -- confirmed against Resolve's own shipped scripting README, which describes
@@ -491,6 +508,7 @@ class CutTimelineResult:
     placed_clips: Optional[int] = None
     placed_frames: Optional[int] = None
     verification_error: Optional[str] = None
+    timeline: object = field(default=None, repr=False, compare=False)   # the new Resolve timeline (to render next)
 
     @property
     def verified(self) -> bool:
@@ -580,7 +598,7 @@ def create_cut_timeline(
     expected_frames = sum(b - a + 1 for a, b in segments)
     media_pool = project.GetMediaPool()
 
-    new_timeline, used_name = None, name
+    new_timeline, used_name, made_current = None, name, False
     for attempt in range(1, 30):                       # a timeline with that name may exist already
         try:
             new_timeline = media_pool.CreateTimelineFromClips(used_name, clip_infos)
@@ -600,10 +618,19 @@ def create_cut_timeline(
         if new_timeline is None:
             raise ResolveCutError("Resolve would not create a new timeline for the cut.")
         project.SetCurrentTimeline(new_timeline)
+        made_current = True
         if not media_pool.AppendToTimeline(clip_infos):
             raise ResolveCutError("Resolve created the timeline but would not add the clips to it.")
 
-    result = CutTimelineResult(used_name, expected_clips=len(segments), expected_frames=expected_frames)
+    if not made_current:
+        try:
+            project.SetCurrentTimeline(new_timeline)   # so it is the one on screen (and the one a render would use)
+        except Exception:  # noqa: BLE001 - cosmetic here; render_timeline_to_file() switches to it again itself
+            pass
+
+    result = CutTimelineResult(
+        used_name, expected_clips=len(segments), expected_frames=expected_frames, timeline=new_timeline,
+    )
     try:
         placed = new_timeline.GetItemListInTrack("video", 1) or []
         result.placed_clips = len(placed)
@@ -611,6 +638,167 @@ def create_cut_timeline(
     except Exception as exc:  # noqa: BLE001 - "built but unverified" is a real, distinct state
         result.verification_error = str(exc)
     return result
+
+
+def find_timeline_by_name(project, name: str):
+    """The project's timeline called `name` (Resolve numbers timelines from 1), or None."""
+    try:
+        for index in range(1, int(project.GetTimelineCount()) + 1):
+            timeline = project.GetTimelineByIndex(index)
+            if timeline is not None and timeline.GetName() == name:
+                return timeline
+    except Exception:  # noqa: BLE001 - treated as "not found"
+        pass
+    return None
+
+
+# ----------------------------------------------------------------------
+# Rendering a timeline to a video file (through Resolve's Deliver queue)
+# ----------------------------------------------------------------------
+class ResolveRenderError(Exception):
+    """A render could not be set up, was refused, failed, or produced no file; the message says which."""
+
+
+@dataclass
+class RenderOutcome:
+    """The finished render. `path` is the file actually found on disk afterwards -- never assumed."""
+    path: str
+    size_bytes: int
+    seconds_taken: float
+    format_note: str = ""          # e.g. "MP4 / H.264", or "the project's own render settings"
+
+
+RENDER_FINISHED = ("complete", "failed", "cancelled", "canceled")
+RENDER_POLL_SECONDS = 1.0          # how often a running render is asked how far it has got
+_STUCK_READY_SECONDS = 45.0        # a queued job that never starts rendering is reported, not waited on forever
+
+
+def _job_status(project, job_id: str) -> Tuple[str, float]:
+    """(status word lower-cased, percent 0-100) from Resolve's job status dict, tolerant of missing keys."""
+    info = project.GetRenderJobStatus(job_id) or {}
+    status = str(info.get("JobStatus", "") or "").strip().lower()
+    try:
+        percent = float(info.get("CompletionPercentage", 0) or 0)
+    except (TypeError, ValueError):
+        percent = 0.0
+    return status, max(0.0, min(100.0, percent))
+
+
+def _choose_mp4_h264(project) -> Optional[Tuple[str, str, str]]:
+    """(format, codec, note) for MP4 / H.264 if this Resolve offers it, else None."""
+    try:
+        formats = project.GetRenderFormats() or {}
+        extension = next((ext for ext in formats.values() if str(ext).lower() == "mp4"), None)
+        if extension is None:
+            return None
+        codecs = project.GetRenderCodecs(extension) or {}
+        codec = next(
+            (name for description, name in codecs.items() if "264" in str(description) or "264" in str(name)), None,
+        )
+        return (extension, codec, "MP4 / H.264") if codec else None
+    except Exception:  # noqa: BLE001 - fall back to the project's own render settings
+        return None
+
+
+def _free_file_stem(target_dir: str, stem: str) -> str:
+    """`stem`, or `stem (2)`, `stem (3)`... -- the first that no file in target_dir already uses (any
+    extension), so a render never overwrites something that is already there."""
+    candidate, number = stem, 1
+    while glob.glob(os.path.join(glob.escape(target_dir), glob.escape(candidate) + ".*")):
+        number += 1
+        candidate = f"{stem} ({number})"
+    return candidate
+
+
+def render_timeline_to_file(
+    project, timeline, target_dir: str, base_name: str,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    poll_seconds: Optional[float] = None, sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> RenderOutcome:
+    """Renders `timeline` (picture and sound) to a video file in `target_dir` through Resolve's render queue.
+
+    MP4 / H.264 is used when this Resolve offers it, otherwise the project's own current render format.
+    The file name is `base_name`, made unique so nothing that already exists is overwritten. The job is polled
+    until Resolve says it is finished, and the finished FILE is then looked for on disk and measured: success
+    means the file is really there, not just that Resolve said so. The project's render format/codec are put
+    back afterwards (its Deliver-page folder and name stay pointing at this render -- Resolve can't read them
+    back). Raises ResolveRenderError, with a plain-words reason, if anything fails or the render is cancelled.
+    """
+    os.makedirs(target_dir, exist_ok=True)
+    if not project.SetCurrentTimeline(timeline):
+        raise ResolveRenderError("Resolve would not switch to the cut timeline, so it can't be rendered.")
+
+    try:
+        previous = project.GetCurrentRenderFormatAndCodec() or {}
+    except Exception:  # noqa: BLE001
+        previous = {}
+    choice = _choose_mp4_h264(project)
+    note = "the project's own render settings"
+    changed_format = False
+    if choice is not None and project.SetCurrentRenderFormatAndCodec(choice[0], choice[1]):
+        note, changed_format = choice[2], True
+    else:
+        choice = None
+
+    try:
+        stem = _free_file_stem(target_dir, base_name)
+        settings = {
+            "SelectAllFrames": True, "TargetDir": target_dir, "CustomName": stem,
+            "ExportVideo": True, "ExportAudio": True,
+        }
+        accepted = False
+        if choice is not None:
+            accepted = bool(project.SetRenderSettings(dict(settings, VideoQuality="High")))
+        if not accepted and not project.SetRenderSettings(settings):
+            raise ResolveRenderError("Resolve refused the render settings (folder or file name).")
+
+        job_id = project.AddRenderJob()
+        if not job_id:
+            raise ResolveRenderError("Resolve would not add a render job to its queue.")
+        started = clock()
+        if not project.StartRendering(job_id):
+            raise ResolveRenderError("Resolve would not start the render.")
+
+        best_percent, quiet_since = 0.0, clock()
+        while True:
+            if should_cancel is not None and should_cancel():
+                project.StopRendering()
+                raise ResolveRenderError("The render was cancelled.")
+            status, percent = _job_status(project, job_id)
+            best_percent = max(best_percent, percent)
+            if on_progress is not None:
+                on_progress(best_percent, status or "starting")
+            if status in RENDER_FINISHED:
+                break
+            if status not in ("", "ready"):
+                quiet_since = clock()
+            elif clock() - quiet_since > _STUCK_READY_SECONDS and not project.IsRenderingInProgress():
+                raise ResolveRenderError("The render job was queued but Resolve never started it.")
+            sleep(RENDER_POLL_SECONDS if poll_seconds is None else poll_seconds)
+        taken = clock() - started
+    finally:
+        if changed_format and previous.get("format") and previous.get("codec"):
+            try:
+                project.SetCurrentRenderFormatAndCodec(previous["format"], previous["codec"])
+            except Exception:  # noqa: BLE001 - best effort only
+                pass
+
+    if status != "complete":
+        raise ResolveRenderError(
+            "The render was cancelled in Resolve." if status.startswith("cancel")
+            else "Resolve reported that the render failed. Check its Deliver page for the reason."
+        )
+    found = sorted(
+        glob.glob(os.path.join(glob.escape(target_dir), glob.escape(stem) + ".*")), key=os.path.getmtime, reverse=True,
+    )
+    video = next((path for path in found if os.path.getsize(path) > 0), None)
+    if video is None:
+        raise ResolveRenderError(
+            f"Resolve said the render finished, but no video named \"{stem}\" was found in {target_dir}."
+        )
+    return RenderOutcome(path=video, size_bytes=os.path.getsize(video), seconds_taken=taken, format_note=note)
 
 
 def apply_color_grade() -> None:

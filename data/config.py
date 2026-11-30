@@ -67,7 +67,6 @@ class AppConfig:
     edit_trim_end: bool = True                # ... and after the last kill
 
     # --- App/onboarding ---
-    show_welcome_guide: bool = True
     developer_mode: bool = False
 
     def to_dict(self) -> dict:
@@ -98,7 +97,7 @@ class AppConfig:
             merged[name] = as_finite_float(merged[name], getattr(defaults, name), *bounds)
 
         for name in (
-            "enable_neighbor_validation", "multiple_skull_detection", "show_welcome_guide", "developer_mode",
+            "enable_neighbor_validation", "multiple_skull_detection", "developer_mode",
             "edit_trim_start", "edit_trim_end",
         ):
             if not isinstance(merged[name], bool):

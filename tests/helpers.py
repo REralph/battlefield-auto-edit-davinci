@@ -48,14 +48,16 @@ def make_temp_dir(test: unittest.TestCase) -> str:
 def isolate_app_state(test: unittest.TestCase) -> str:
     """Point config.json, the calibration folder and the crash log at a fresh temp dir. Returns it."""
     import core.calibration_store as cs
-    import core.crash_log as crash_log
+    import core.app_log as app_log
     import data.config as config_module
+    import ui.devtools as devtools
 
     root = make_temp_dir(test)
     calibration_dir = os.path.join(root, "calibration")
     patches = {
         (config_module, "CONFIG_PATH"): os.path.join(root, "config.json"),
-        (crash_log, "CRASH_LOG_PATH"): os.path.join(root, "crash_log.txt"),
+        (devtools, "TABLE_PATH"): os.path.join(root, "reference_codes.json"),
+        (app_log, "APP_LOG_PATH"): os.path.join(root, "app_log.txt"),
         (cs, "CALIBRATION_DIR"): calibration_dir,
         (cs, "REFERENCES_DIR"): os.path.join(calibration_dir, "references"),
         (cs, "TEST_FOOTAGE_DIR"): os.path.join(calibration_dir, "test_footage"),
@@ -70,6 +72,8 @@ def isolate_app_state(test: unittest.TestCase) -> str:
         patcher = mock.patch.object(module, name, value)
         patcher.start()
         test.addCleanup(patcher.stop)
+    devtools.reset_code_table()                       # re-read from the (empty, temporary) table
+    test.addCleanup(devtools.reset_code_table)
     return root
 
 

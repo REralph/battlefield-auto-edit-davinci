@@ -1,7 +1,7 @@
 """
 main.py
 -------
-Entry point for BF5 Auto Marker. Builds the CustomTkinter root window and
+Entry point for BF5 Edit Tool. Builds the CustomTkinter root window and
 hands control to MainWindow (ui/main_window.py). All detection logic lives
 in detectors/, video handling in video/, Resolve communication in
 resolve/, and shared data models/settings in data/.
@@ -10,12 +10,14 @@ Run with:
     python main.py
 """
 
+import sys
 import traceback
 
 import customtkinter as ctk
 from tkinterdnd2 import TkinterDnD
 
-from core.crash_log import CRASH_LOG_PATH, log_exception_text
+from core import app_log
+from ui import app_icon
 from ui.main_window import MainWindow
 
 
@@ -39,26 +41,34 @@ class DnDCTk(ctk.CTk, TkinterDnD.DnDWrapper):
         dialog here never touches sys.stdout/sys.stderr, so it can't repeat that failure.
         """
         message = "".join(traceback.format_exception(exc, val, tb))
-        log_exception_text(message)  # size-capped (core/crash_log.py); never raises
+        app_log.log_exception_text(message)  # size-capped (core/app_log.py); never raises
         try:
             import ui.dialogs as dialogs
             from ui.main_window import COLORS
             dialogs.show_error(
                 self, COLORS, "UNEXPECTED ERROR",
                 "Something went wrong and the current action could not complete.",
-                why=[str(val)], what_to_do=f"Details were written to {CRASH_LOG_PATH}.",
+                why=[str(val)], what_to_do=f"Details were written to {app_log.APP_LOG_PATH}.",
             )
         except Exception:
             pass
 
 
 def main() -> None:
+    app_log.install_hooks()                     # anything uncaught, anywhere, ends up in app_log.txt
+    app_log.start_session(app="BF5 Edit Tool", python=sys.version.split()[0])
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("dark-blue")
+    app_icon.set_taskbar_identity()             # before the first window: the taskbar then shows OUR icon, not python's
 
     root = DnDCTk()
     MainWindow(root)
-    root.mainloop()
+    watchdog = app_log.FreezeWatchdog()         # records any time the window stops responding, and what it was doing
+    watchdog.start(root)
+    try:
+        root.mainloop()
+    finally:
+        watchdog.stop()
 
 
 if __name__ == "__main__":

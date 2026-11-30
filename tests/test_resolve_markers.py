@@ -1,8 +1,11 @@
 """Marker placement and the post-send verification against Resolve's real marker list."""
 
+import subprocess
 import unittest
+from unittest import mock
 
 from data.detection import Event, SkullSighting
+from resolve import resolve_controller
 from resolve.resolve_controller import MAX_NUDGE_FRAMES, add_markers_from_detections, compute_marker_timestamp
 from tests.helpers import FakeProject, FakeTimeline
 
@@ -136,6 +139,56 @@ class SendMarkers(unittest.TestCase):
         events = [event(1, 100.0)]
         send(FakeTimeline(), events, adjustment=-2.0)
         self.assertEqual(events[0].timestamp_seconds, 100.0)
+
+
+class StatusCheckNeverFreezesTheWindow(unittest.TestCase):
+    """scriptapp() blocks ~4 s with Python's GIL held when Resolve isn't running; the status poll (every 20 s) must
+    not call it then, or the whole window freezes."""
+
+    def test_resolve_not_running_answers_without_calling_scriptapp(self):
+        with mock.patch.object(resolve_controller, "_resolve_process_state", return_value=False),                 mock.patch.object(resolve_controller, "get_resolve", side_effect=AssertionError("must not be called")):
+            status = resolve_controller.check_connection_status()
+        self.assertFalse(status.connected)
+        self.assertIn("does not appear to be running", status.detail)
+
+    def test_resolve_running_is_asked_as_before(self):
+        error = resolve_controller.ResolveConnectionError("No project is open")
+        for state in (True, None):                       # None = could not tell, so carry on as before
+            with self.subTest(state=state), mock.patch.object(resolve_controller, "_resolve_process_state", return_value=state),                     mock.patch.object(resolve_controller, "get_resolve", side_effect=error) as ask:
+                status = resolve_controller.check_connection_status()
+            ask.assert_called_once()
+            self.assertEqual(status.detail, "No project is open")
+
+    def test_process_lookup_answers_true_false_or_unknown(self):
+        def fake(stdout="", returncode=0, raises=None):
+            def run(*args, **kwargs):
+                if raises:
+                    raise raises
+                return subprocess.CompletedProcess(args, returncode, stdout=stdout, stderr="")
+            return run
+
+        cases = [
+            (fake("Resolve.exe      4242 Console   1  900,000 K"), True),
+            (fake("INFO: No tasks are running which match the specified criteria."), False),
+            (fake("", returncode=1), None),
+            (fake(raises=FileNotFoundError("tasklist")), None),
+            (fake(raises=subprocess.TimeoutExpired("tasklist", 5)), None),
+        ]
+        for run, expected in cases:
+            with self.subTest(expected=expected), mock.patch.object(subprocess, "run", run):
+                self.assertIs(resolve_controller._resolve_process_state(), expected)
+                self.assertEqual(resolve_controller._is_resolve_process_running(), expected is True)
+
+    def test_the_lookup_never_opens_a_console_window(self):
+        seen = {}
+
+        def run(*args, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        with mock.patch.object(subprocess, "run", run):
+            resolve_controller._resolve_process_state()
+        self.assertEqual(seen.get("creationflags"), getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 if __name__ == "__main__":
