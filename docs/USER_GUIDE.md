@@ -326,6 +326,7 @@ BF5_Auto_Marker/
 │   ├── pages/                     upload_page (+ video), bookmark_page (+ analyse/resolve), edit_page,
 │   │                              calibrate_page, preview_page, settings_page
 │   └── …                          scrubber, timelines, preview panels, dialogs; devtools.py = the reference-code chips
+├── scripts/                       publish.py (privacy scan, tests, push, release), make_screenshots.py (README pictures)
 ├── tests/                         the automated test suite (see below)
 ├── assets/                        app_icon.ico / .png (a faceted V + bookmark ribbon), make_icon.py redraws them;
 │                                  skull_template.png is a legacy file nothing loads
@@ -367,6 +368,28 @@ text, two-hour auto-off).
 Safety: tests **never** touch your real `config.json`, `calibration/` or `app_log.txt` (paths are redirected to a
 temporary folder), never write result folders beside real videos, and never talk to a real Resolve (a fake
 timeline stands in).
+
+## Publishing an update to GitHub
+
+Finished, committed work goes to GitHub with one command (it takes about 12 minutes because it runs every test):
+
+```bash
+.venv\Scripts\python.exe scripts\publish.py --version 2.1.0 --notes-file release_notes.md
+```
+
+In order, and it stops at the first thing that is wrong -- before anything is pushed:
+
+1. you are on `main` with nothing uncommitted, and the version is newer than the latest release;
+2. the **privacy scan** passes: no email addresses, personal Windows paths, recording file names, tokens or keys in any
+   tracked file; nothing that must stay on this PC is tracked (`config.json`, `calibration/`, logs, `output/`, videos,
+   files over 5 MB); every unpushed commit is signed with the GitHub no-reply address;
+3. the whole test suite passes (the suite also runs the scan, so a slip fails the tests on its own);
+4. `git push`, a `vX.Y.Z` tag, and a GitHub release (`--notes-file`, or the commit titles since the last release).
+
+`--dry-run` does steps 1-3 only, `--scrub-only` just the scan. After a visible change, `scripts\make_screenshots.py`
+redraws the README pictures from the test clip first. `assets\make_icon.py` redraws the icon and the 1280 x 640
+**social preview** card (GitHub has no way to set that one automatically: upload `assets/social_preview.png` in the
+repository's Settings > General > Social preview).
 
 ## Performance notes
 

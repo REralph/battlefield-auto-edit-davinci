@@ -155,6 +155,13 @@ class SkullSetupPanel(ctk.CTkFrame):
     def refresh(self) -> None:
         """Re-reads the session: the skull images, the saved box and the one-line status. Called whenever the page is
         shown, because the CALIBRATION page can change the same things."""
+        if not getattr(self.app, "analysis_running", False):
+            try:
+                adopted = skull_setup.adopt_library_images(self.app.session)
+            except OSError:
+                adopted = []                      # the picture is still used this time; saving it can wait
+            if adopted:
+                app_log.event("skullsetup.images.adopted", count=len(adopted))
         self._refresh_images()
         self._refresh_saved_note()
         self._draw_canvas()

@@ -154,6 +154,22 @@ class StepOneSkullImages(SetupPanelCase):
             self.add_images(self.make_image("Gold.png"))
         refreshed.assert_called()
 
+    def test_pictures_added_on_the_calibration_page_are_put_to_use_when_bookmarking_is_shown(self):
+        cs.add_reference_image(self.make_image("Gold.png"))          # library only: the session has not been told
+        self.assertEqual(self.app.session.reference_images, [])
+        self.app.show_page("BOOKMARKING")
+        self.pump(0.2)
+        self.assertEqual([r.label for r in self.app.session.reference_images], ["Gold"])
+        self.assertIn("✓ Gold.png", self.texts(self.panel.image_list))
+        self.assertEqual(self.panel.section.status_label.cget("text"), "1 skull image · needs a search box")
+
+    def test_nothing_is_adopted_while_bookmarking_is_running(self):
+        cs.add_reference_image(self.make_image("Gold.png"))
+        self.app.analysis_running = True
+        self.addCleanup(setattr, self.app, "analysis_running", False)
+        self.panel.refresh()
+        self.assertEqual(self.app.session.reference_images, [])
+
     def test_changes_made_on_the_calibration_page_show_up_when_bookmarking_is_shown_again(self):
         self.app.show_page("CALIBRATION")
         skull_setup.add_skull_images(self.app.session, [self.make_image("Gold.png")])

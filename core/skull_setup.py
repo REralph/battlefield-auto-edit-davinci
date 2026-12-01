@@ -128,6 +128,30 @@ def add_skull_images(session, paths: Sequence[str]) -> AddSkullResult:
     return result
 
 
+def adopt_library_images(session) -> List[str]:
+    """Pictures that are in the library (calibration/references) but not in use yet -- added on the CALIBRATION page,
+    say, which waits for AUTO-DETECT -- are put to use, fitted to the skull's known on-screen size when there is one.
+    Returns their labels, so what the SKULL SETUP list shows is always what detection uses."""
+    have = {r.label for r in session.reference_images}
+    known = onscreen_width(session)
+    adopted: List[str] = []
+    fresh: List[ReferenceImage] = []
+    for filename in calibration_store.list_reference_images():
+        if os.path.splitext(filename)[0] in have:
+            continue
+        reference = _build_reference(filename)
+        if reference is None:
+            continue
+        if known is not None:
+            reference.scale = _clamp_scale(known[0] / reference.image.shape[1])
+        fresh.append(reference)
+        adopted.append(reference.label)
+    if fresh:
+        session.reference_images = list(session.reference_images) + fresh      # one assignment: never a half-built list
+        _persist(session)
+    return adopted
+
+
 def remove_skull_image(session, filename: str) -> None:
     calibration_store.remove_reference_image(filename)
     label = os.path.splitext(filename)[0]

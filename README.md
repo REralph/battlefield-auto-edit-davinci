@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="assets/app_icon.png" alt="BF5 Edit Tool logo" width="128">
+
 # BF5 Edit Tool
+
+**Bookmark every kill. Cut the dead air between them.**
 
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-computer%20vision-5C3EE8?logo=opencv&logoColor=white)
@@ -7,11 +13,14 @@
 ![Tests](https://img.shields.io/badge/tests-437%20unittest-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
+</div>
+
 A dark-mode Windows desktop app that automates the "find the kill, mark the kill" part of a
-Battlefield V edit. It scans a gameplay recording for the kill-confirmed skull in the kill feed
-(white **and** gold skulls), groups each appearance into one event, and creates a marker for each
-one on your DaVinci Resolve timeline. Everything runs locally -- no cloud, no internet needed after
-installing the dependencies.
+Battlefield V edit -- and the "cut the boring bits" part too. It scans a gameplay recording for the
+kill-confirmed skull in the kill feed (any colour you teach it, white **and** gold included), groups each
+appearance into one event, creates a marker for each one on your DaVinci Resolve timeline, and can cut the
+long stretches with no kill out into a new, shorter timeline. Everything runs locally -- no cloud, no
+internet needed after installing the dependencies.
 
 **Highlights**
 
@@ -31,16 +40,21 @@ installing the dependencies.
 - **Robust by design**: atomic saves, tolerance of damaged settings files and full disks, and a
   437-test `unittest` suite that drives the real window against a fake Resolve timeline.
 
-| Analysis finished | Reviewing the markers |
+| Bookmarking finished | Reviewing the markers |
 |---|---|
-| ![Workflow page after an analysis](docs/screenshots/workflow.png) | ![Preview page with a detected gold skull](docs/screenshots/preview.png) |
+| ![The BOOKMARKING tab after an analysis](docs/screenshots/bookmarking.png) | ![The preview page with a detected gold skull](docs/screenshots/preview.png) |
+
+**SKULL SETUP** -- teach it the skull in two steps: add skull pictures, then upload a screenshot and drag a box
+around where the skulls appear.
+
+![The SKULL SETUP drop-down with a screenshot and its search box](docs/screenshots/skull-setup.png)
 
 *Screenshots use the synthetic test clip from the test suite (a drawn skull on noise), not real footage.*
 
 ## Download and run (Windows)
 
 1. Install [Python 3](https://www.python.org/downloads/) (the app is developed on 3.13).
-2. Download **Source code (zip)** from the [latest release](https://github.com/REralph/bf5-auto-marker/releases/latest)
+2. Download **Source code (zip)** from the [latest release](https://github.com/REralph/bf5-edit-tool/releases/latest)
    and unzip it.
 3. Double-click **`setup.bat`** once (it creates a private `.venv` and installs the libraries), then
    **`run.bat`** to start the app.
