@@ -500,7 +500,17 @@ class CalibratePage(ctk.CTkFrame):
     # Page hooks
     # ------------------------------------------------------------------
     def on_show(self) -> None:
-        self._refresh_all_statuses()  # the library/calibration may have changed elsewhere (SETTINGS)
+        self._sync_bookmark_adjustment()
+        self._refresh_all_statuses()  # the library/calibration may have changed elsewhere (SKULL SETUP, SETTINGS)
+
+    def _sync_bookmark_adjustment(self) -> None:
+        """The BOOKMARKING page's "seconds before the kill" box changes (and saves) the same number: show it here as it
+        is now, and judge "not saved yet" against what is really on disk."""
+        self._saved_adjustment = calibration_store.saved_bookmark_adjustment()
+        text = f"{self.app.session.bookmark_adjustment_seconds:g}"
+        if self.bookmark_adjustment_var.get() != text:
+            self.bookmark_adjustment_var.set(text)
+        self._update_unsaved_marker()
 
     def release_preview(self) -> None:
         """Close the preview clip. Windows can't delete a file that is still open, so anything that

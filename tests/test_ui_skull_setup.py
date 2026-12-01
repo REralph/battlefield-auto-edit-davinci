@@ -71,11 +71,12 @@ class SetupPanelCase(UiTestCase):
 
 
 class TheDropDown(SetupPanelCase):
-    def test_it_sits_at_the_top_of_bookmarking_above_start_bookmarking_and_opens_while_setup_is_missing(self):
+    def test_it_sits_below_the_three_action_rows_and_opens_while_setup_is_missing(self):
         page = self.app.pages["BOOKMARKING"]
         self.assertIs(page.skull_setup, self.panel)
         self.assertTrue(self.panel.winfo_ismapped())
-        self.assertLess(self.panel.winfo_rooty(), page.analyse_section.winfo_rooty())
+        self.assertGreater(self.panel.winfo_rooty(), page.analyse_section.winfo_rooty())
+        self.assertGreater(self.panel.winfo_rooty(), page.resolve_section.winfo_rooty())
         self.assertTrue(self.panel.section.expanded)
         self.assertEqual(self.panel.section.status_label.cget("text"), "needs setting up")
         self.assertEqual(self.panel.tabs.get(), IMAGES_TAB)

@@ -205,6 +205,13 @@ def _migrate_flat_layout_if_needed() -> None:
         shutil.copyfile(_FLAT_TEST_VIDEO_PATH, os.path.join(TEST_FOOTAGE_DIR, os.path.basename(_FLAT_TEST_VIDEO_PATH)))
 
 
+def saved_bookmark_adjustment() -> float:
+    """The bookmark time adjustment as last SAVED to disk (0.0 when nothing is saved)."""
+    return as_finite_float(
+        _read_manifest().get("bookmark_adjustment_seconds"), 0.0, -MAX_BOOKMARK_ADJUSTMENT_SECONDS, MAX_BOOKMARK_ADJUSTMENT_SECONDS
+    )
+
+
 def save_region(session, include_adjustment: bool = True) -> None:
     """Persists detection_region + the resolution it was drawn at (needed later to scale it for a
     differently-sized future video), plus each calibrated reference's own learned scale (keyed by

@@ -200,9 +200,9 @@ class ReferenceCodesTests(UiTestCase):
         self.assertIn("PAGE: ", tip)
         self.assertIn("SECTION: ", tip)
     def test_a_field_codes_hover_text_shows_the_value_as_it_is_right_now_but_a_click_copies_only_the_number(self):
-        self.app.show_page("SETTINGS")
+        self.app.show_page("BOOKMARKING")
         self.switch_on()
-        settings = self.app.pages["SETTINGS"]
+        settings = self.app.pages["BOOKMARKING"].settings_panel
         chip = [c for c in self.mapped_chips() if c.kind == "field" and c.key == "field:MARKER_NAME"][0]
         settings.marker_name_var.set("Frag")
         self.assertIn("VALUE: Frag", chip._resolve_info_text())
@@ -308,16 +308,17 @@ class ReferenceCodesTests(UiTestCase):
         self.assertFalse(any("ref" in k for k in dataclasses.asdict(load_config())))
 
     def test_the_codes_and_developer_mode_are_independent(self):
-        # Developer Mode alone: its readouts appear, the overlay codes do not.
-        self.app.show_page("BOOKMARKING")           # the ANALYSIS evidence strip lives on this page
+        # Developer Mode alone: its diagnostics appear, the overlay codes do not.
+        self.app.show_page("BOOKMARKING")           # the RESOLVE diagnostics live on this page
         self.pump(0.2)
+        debug_panel = self.app.resolve_section.debug_panel
+        self.assertFalse(debug_panel.winfo_viewable())
         self.app.config.developer_mode = True
         self.app.refresh_developer_mode()
         self.pump(0.25)
         self.assertEqual(self.mapped_chips(overlay=True), [])
-        readouts = self.chips(overlay=False)
-        self.assertTrue(readouts)
-        self.assertTrue([c for c in readouts if c.winfo_viewable()], "the ANALYSIS evidence strip shows")
+        self.assertTrue(debug_panel.winfo_viewable(), "the RESOLVE diagnostics show")
+        self.assertEqual(self.chips(overlay=False), [], "no strip of numbers under the page any more")
 
         # Codes on top of it: both; then Developer Mode off: only the codes remain.
         self.switch_on()
@@ -326,7 +327,7 @@ class ReferenceCodesTests(UiTestCase):
         self.app.refresh_developer_mode()
         self.pump(0.25)
         self.assertTrue(self.mapped_chips(overlay=True))
-        self.assertEqual([c for c in self.chips(overlay=False) if c.winfo_viewable()], [])
+        self.assertFalse(debug_panel.winfo_viewable())
 
     def test_there_is_no_leftover_developer_tab_strip_taking_a_row(self):
         self.assertFalse(hasattr(self.app, "dev_tab_strip"))

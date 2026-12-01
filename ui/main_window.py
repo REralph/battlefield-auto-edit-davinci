@@ -228,6 +228,7 @@ class MainWindow:
             stop = getattr(page, "shutdown", None)
             if callable(stop):
                 stop()
+        devtools.flush_codes()                    # reference numbers handed out in the last moments are not lost
         for attr in ("_poll_job", "_ref_codes_job", "_notice_job"):
             job = getattr(self, attr, None)
             setattr(self, attr, None)

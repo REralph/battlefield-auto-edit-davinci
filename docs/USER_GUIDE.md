@@ -28,9 +28,9 @@ UPLOAD  →  BOOKMARKING  →  EDITING  →  SETTINGS          (CALIBRATION: gea
 | Where | What it does |
 |---|---|
 | **UPLOAD** | Nothing but one big drop box: drag a recording onto it (or click to SELECT VIDEO). As soon as the video has loaded the app takes you to BOOKMARKING. (If you are already on another tab when it finishes loading, you are left where you are.) |
-| **BOOKMARKING** | **SKULL SETUP** (drop-down at the top, see below). **START BOOKMARKING** shows progress, a live preview of the latest detection and a MARKERS FOUND counter; when it finishes, REVIEW MARKERS opens PREVIEW. The shaded **SEND N MARKERS TO RESOLVE** button puts them on your timeline. At the top: a small **gear** (opens CALIBRATION) and a small **Resolve status button** -- it shows whether Resolve is connected, and clicking it reconnects. |
+| **BOOKMARKING** | Top to bottom: **1. START BOOKMARKING** (one row: the button, then a progress bar while it runs, then "Finished -- N kills found" with BOOKMARK AGAIN); **2. KILLS FOUND** (one row: the count, going up as it works, and REVIEW MARKERS, which opens PREVIEW); **3. SEND N MARKERS TO RESOLVE** (one row: the button, shaded until there is something to send, and what it will do); then **SKULL SETUP** and **BOOKMARK SETTINGS** (both below). At the top: a small **gear** (opens CALIBRATION) and a small **Resolve status button** -- it shows whether Resolve is connected, and clicking it reconnects. |
 | **EDITING** | Cut the blank gaps out between your kills: finds every long gap with no kill in it, builds a new, shorter timeline in Resolve (and can render it to a video file), joined where the camera is doing the same thing on both sides. You accept the cuts before anything is built. |
-| **SETTINGS** | Detection confidence, frame sampling, multiple-skull detection, marker name/colour, calibration management, Developer Mode. |
+| **SETTINGS** | Calibration management and Developer Mode. (Detection confidence, frame sampling, multiple skulls, the marker name and colour, and the bookmark time moved to BOOKMARKING, next to the button that uses them.) |
 | **CALIBRATION** *(gear on BOOKMARKING)* | Teach the app what the skull looks like and where it appears -- done once, remembered permanently: skull images (any skull or colour you upload), 5-10 second test clips you can step through frame by frame, the search area, the **BOOKMARK TIMING** timeline (below), and the tests. |
 | **PREVIEW** *(via REVIEW MARKERS)* | Step through the detected events with box overlays and zoom, add a marker by hand, delete one. |
 
@@ -57,6 +57,25 @@ It writes to the same permanent calibration the CALIBRATION page uses, so the tw
 Notes: use a screenshot at the same resolution as your recordings (the panel tells you when they differ); the skull
 images you add later are fitted to the size already learned; nothing here can be changed while bookmarking is running;
 changing the setup never saves a bookmark time adjustment you are still trying out on the CALIBRATION page.
+
+## BOOKMARK SETTINGS (bottom of BOOKMARKING)
+
+Everything that decides how the kills are found and where the bookmarks land. Each setting has a **!** beside it: click
+it and a plain-words explanation opens underneath (click again to close it) -- nothing pops up.
+
+* **Place each bookmark ___ seconds before the kill** -- by default a bookmark lands at the moment the skull first
+  appears. Type **2.5** (or press **2.5 s BEFORE** / **3.3 s BEFORE**) and every bookmark lands that much earlier, so in
+  DaVinci Resolve you see how the kill built up. **AT THE KILL** is 0; a minus number places it after the kill. It is
+  applied when you send to Resolve, saved with the calibration (so the CALIBRATION page shows the same number) and the
+  note beside SEND TO RESOLVE always says what it will do.
+* **Detection confidence** -- how sure the app must be that something is a skull. Higher = fewer wrong bookmarks but
+  it can miss a blurry or half-hidden skull; lower = catches more but may bookmark things that are not kills.
+* **Frame sampling** -- how many frames it looks at. Every 1 = every frame (slowest, most careful); every 10 = one in
+  ten (much faster, usually fine).
+* **Multiple skull detection** -- treat skulls that appear together (a double kill) as one kill with two skulls.
+* **Marker name / Marker colour** -- what each bookmark is called and which colour flag it gets in Resolve.
+
+Settings apply at once and are written a moment later (and when you close the window).
 
 ## Calibration is permanent, not per-video
 
@@ -89,7 +108,8 @@ proportionally (and you're warned if the aspect ratio differs a lot).
 
 ### Bookmark time adjustment
 
-At the top of the CALIBRATION page: a signed number of seconds applied to **every** marker, **once**, when you send
+At the top of the CALIBRATION page (and, as "seconds BEFORE the kill", in BOOKMARK SETTINGS on the BOOKMARKING page --
+the same number, shown with the opposite sign there): a signed number of seconds applied to **every** marker, **once**, when you send
 to Resolve. **Negative = earlier, positive = later, 0 = the exact detected moment** (the default). **TEST**
 shows what a value does to the currently previewed frame before you commit to a whole batch. It is saved
 with the calibration, so you only find the right value once. (Limit: ±600 s; anything that isn't a real
@@ -283,10 +303,9 @@ app, give it this summary: it shows what to fix and where the app could work bet
 
 ## Developer Mode (SETTINGS → Developer Mode)
 
-Off by default, purely additive, and separate from the reference codes: extra ANALYSIS fields (detection state,
-active-event start, rejected candidates and why, the strongest near-miss with its per-signal scores -- a strip of
-live-value chips you can click to copy), the reference profile of each calibration image, and on the BOOKMARKING page the
-granular connection diagnostics, **TEST BOOKMARK** and **RESOLVE DEBUG**.
+Off by default, purely additive, and separate from the reference codes: the reference profile of each calibration image
+and the per-signal scores in the calibration tests, and on the BOOKMARKING page the granular connection diagnostics,
+**TEST BOOKMARK** and **RESOLVE DEBUG**. (The strip of live-value chips that used to sit under the page was removed.)
 
 ## Project structure
 
@@ -397,7 +416,6 @@ repository's Settings > General > Social preview).
 * While you drag a window edge the current tab holds its size and re-flows once the edge stops moving.
 * On a monitor change (different scaling) only the visible tab is re-scaled immediately; the others catch up when
   you open them.
-* The live preview decodes a frame only when the latest event actually changes.
 * Calibration actions that decode whole clips run off the UI thread.
 
 ## Not implemented (deliberate placeholder)
@@ -408,8 +426,8 @@ repository's Settings > General > Social preview).
 ## Troubleshooting
 
 **A skull isn't detected / too many false detections** -- open CALIBRATION (the gear on BOOKMARKING): AUTO-DETECT FROM TEST FOOTAGE, then
-CALIBRATION TEST and TEST GOLD SKULL. In Developer Mode the BOOKMARKING page shows the strongest near-miss and the
-per-signal scores. Adjust Detection confidence in SETTINGS only as a last resort -- raising it too far drops the real
+CALIBRATION TEST and TEST GOLD SKULL. In Developer Mode the calibration tests show the strongest near-miss and the
+per-signal scores. Adjust Detection confidence (BOOKMARK SETTINGS) only as a last resort -- raising it too far drops the real
 skulls, lowering it brings back false markers.
 
 **Markers land slightly before/after the skull** -- set the bookmark time adjustment in CALIBRATION (use TEST, or place the pin in BOOKMARK TIMING), then

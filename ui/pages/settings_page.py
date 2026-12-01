@@ -1,12 +1,11 @@
 """
 ui/pages/settings_page.py
 ----------------------------
-SETTINGS tab: the few knobs that still mean something under the
-one-detection-region, multi-reference-image model (detection thresholds,
-Resolve marker/timeline settings), calibration management, and Developer
-Mode. Manual colour tolerance/mode and a separate detection region override
-were part of the old multi-example calibration system and no longer apply
--- CALIBRATE owns the region and reference-image library directly now.
+SETTINGS tab: calibration management and Developer Mode. The settings that
+decide how kills are found and where the bookmarks go (detection confidence,
+frame sampling, multiple skulls, marker name/colour, the bookmark time) moved to
+the BOOKMARKING page (ui/bookmark_settings.py); this page keeps the debounced
+config save they share (schedule_save / flush_pending_save).
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ import core.calibration_store as calibration_store
 from core import app_log
 import ui.devtools as devtools
 import ui.dialogs as dialogs
-from data.config import MARKER_COLORS, MARKER_NAME_MAX_LENGTH, save_config
+from data.config import save_config
 from ui.dialogs import InfoIcon
 
 _SAVE_DELAY_MS = 400  # a slider drag fires many events; write the settings once it settles
@@ -52,27 +51,6 @@ class SettingsPage(ctk.CTkFrame):
             devtools.section_label(self.scroll, self.app, self.colors, ref_id, "SETTINGS", anchor=heading)
         return heading
 
-    def _slider_row(self, label: str, info_text: str, from_: float, to: float, steps: int, initial: float, on_change, dev_id: str = "") -> ctk.CTkLabel:
-        row = ctk.CTkFrame(self.scroll, fg_color="transparent")
-        row.pack(fill="x", padx=8)
-        left = ctk.CTkFrame(row, fg_color="transparent")
-        left.pack(side="left")
-        ctk.CTkLabel(left, text=label, text_color=self.colors["text_primary"]).pack(side="left")
-        InfoIcon(left, self.colors, label, info_text).pack(side="left", padx=(4, 0))
-        value_label = ctk.CTkLabel(row, text="", text_color=self.colors["accent"], font=("Segoe UI", 13, "bold"))
-        value_label.pack(side="right")
-        if dev_id:
-            devtools.field_label(
-                row, self.app, self.colors, dev_id, lambda: value_label.cget("text"), anchor=value_label, side="left",
-            )
-        slider = ctk.CTkSlider(
-            self.scroll, from_=from_, to=to, number_of_steps=steps, progress_color=self.colors["accent"],
-            button_color=self.colors["accent"], button_hover_color=self.colors["accent_hover"], command=on_change,
-        )
-        slider.set(initial)
-        slider.pack(fill="x", padx=8, pady=(4, 10))
-        return value_label
-
     def _build(self) -> None:
         colors = self.colors
         config = self.app.config
@@ -85,54 +63,23 @@ class SettingsPage(ctk.CTkFrame):
         self.scroll = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.scroll.pack(fill="both", expand=True, padx=20, pady=(0, 10))
 
-        self._section("DETECTION", "DETECTION")
-
-        self.confidence_value_label = self._slider_row(
-            "Detection confidence",
-            "Determines how closely an object must match the skull reference image before it is "
-            "considered a detection. Higher values reduce false detections but may miss some genuine skulls.",
-            0.50, 0.99, 49, config.confidence_threshold, self._on_confidence_changed, dev_id="CONFIDENCE_THRESHOLD",
+        moved = ctk.CTkFrame(self.scroll, fg_color=colors["panel"], corner_radius=10)
+        moved.pack(fill="x", padx=8, pady=(8, 4))
+        ctk.CTkLabel(
+            moved, text="The bookmarking settings moved to the BOOKMARKING tab",
+            font=("Segoe UI", 13, "bold"), text_color=colors["text_primary"],
+        ).pack(anchor="w", padx=16, pady=(12, 2))
+        ctk.CTkLabel(
+            moved,
+            text="Detection confidence, frame sampling, multiple skulls, the marker name and colour, and how many seconds "
+            "before the kill each bookmark goes are now at the bottom of the BOOKMARKING page, next to the button that uses them.",
+            text_color=colors["text_secondary"], font=("Segoe UI", 11), wraplength=560, justify="left",
+        ).pack(anchor="w", padx=16, pady=(0, 6))
+        devtools.dev_button(
+            moved, self.app, colors, "GO_TO_BOOKMARK_SETTINGS", "SETTINGS", "MOVED_SETTINGS",
+            text="OPEN BOOKMARKING", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            command=lambda: self.app.show_page("BOOKMARKING"), pack_opts={"anchor": "w", "padx": 16, "pady": (0, 14)},
         )
-        self.confidence_value_label.configure(text=f"{round(config.confidence_threshold*100)}%")
-
-        self.sampling_value_label = self._slider_row(
-            "Frame sampling",
-            "Determines how frequently the video is analysed. Analysing more frames improves accuracy but "
-            "increases processing time.",
-            1, 10, 9, config.frame_sampling, self._on_sampling_changed, dev_id="FRAME_SAMPLING",
-        )
-        self.sampling_value_label.configure(text=f"Every {config.frame_sampling} frame(s)")
-
-        multi_row = ctk.CTkFrame(self.scroll, fg_color="transparent")
-        multi_row.pack(fill="x", padx=8, pady=(0, 12))
-        self.multi_skull_var = tk.BooleanVar(value=config.multiple_skull_detection)
-        ctk.CTkCheckBox(
-            multi_row, text="Multiple skull detection", variable=self.multi_skull_var,
-            text_color=colors["text_primary"], command=self._on_multi_skull_changed,
-        ).pack(side="left")
-        InfoIcon(
-            multi_row, colors, "Multiple Skull Detection",
-            "Allows the software to recognise several skulls appearing together as one event.",
-        ).pack(side="left", padx=(4, 0))
-
-        self._section("RESOLVE", "RESOLVE_SETTINGS")
-        row = ctk.CTkFrame(self.scroll, fg_color="transparent")
-        row.pack(fill="x", padx=8)
-        ctk.CTkLabel(row, text="Marker name", text_color=colors["text_primary"]).pack(side="left")
-        self.marker_name_var = tk.StringVar(value=config.marker_name)
-        marker_entry = ctk.CTkEntry(row, textvariable=self.marker_name_var, width=160)
-        marker_entry.pack(side="right")
-        devtools.field_label(
-            row, self.app, colors, "MARKER_NAME", lambda: self.marker_name_var.get(), anchor=marker_entry, side="left",
-        )
-        self.marker_name_var.trace_add("write", lambda *_: self._on_marker_changed())
-
-        row2 = ctk.CTkFrame(self.scroll, fg_color="transparent")
-        row2.pack(fill="x", padx=8, pady=(10, 0))
-        ctk.CTkLabel(row2, text="Marker colour", text_color=colors["text_primary"]).pack(side="left")
-        self.marker_color_var = tk.StringVar(value=config.marker_color)
-        ctk.CTkOptionMenu(row2, values=MARKER_COLORS, variable=self.marker_color_var, width=160).pack(side="right")
-        self.marker_color_var.trace_add("write", lambda *_: self._on_marker_changed())
 
         self._section("CALIBRATION", "CALIBRATION_MANAGEMENT")
         ctk.CTkLabel(
@@ -152,9 +99,9 @@ class SettingsPage(ctk.CTkFrame):
         ctk.CTkLabel(dev_row, text="Developer Mode", text_color=colors["text_primary"]).pack(side="left")
         InfoIcon(
             dev_row, colors, "Developer Mode",
-            "Shows the extra diagnostic panels and live-value readouts used for troubleshooting "
-            "(ANALYSIS evidence strip, RESOLVE diagnostics, the TEST GOLD breakdown). For the small "
-            "numbered reference codes use the REF CODES switch at the top right of the window instead.",
+            "Shows the extra diagnostic panels used for troubleshooting (RESOLVE diagnostics, "
+            "the TEST GOLD breakdown). For the small numbered reference codes use the REF CODES switch "
+            "at the top right of the window instead.",
         ).pack(side="left", padx=(4, 0))
         self.developer_mode_var = tk.BooleanVar(value=config.developer_mode)
         ctk.CTkSwitch(
@@ -163,7 +110,7 @@ class SettingsPage(ctk.CTkFrame):
         ).pack(side="right")
         ctk.CTkLabel(
             self.scroll,
-            text="Extra diagnostic panels and live readouts. (Reference codes: the REF CODES switch, top right.)",
+            text="Extra diagnostic panels. (Reference codes: the REF CODES switch, top right.)",
             text_color=colors["text_secondary"], font=("Segoe UI", 11), wraplength=460, justify="left",
         ).pack(anchor="w", padx=8, pady=(0, 12))
 
@@ -178,37 +125,20 @@ class SettingsPage(ctk.CTkFrame):
     # analysis/send uses, whether or not you press Save Settings) and is written to disk shortly
     # after the last change.
     # ------------------------------------------------------------------
-    def _on_confidence_changed(self, value: float) -> None:
-        self.app.config.confidence_threshold = round(value, 2)
-        self.confidence_value_label.configure(text=f"{round(value*100)}%")
-        self._schedule_save()
-
-    def _on_sampling_changed(self, value: float) -> None:
-        n = max(1, int(round(value)))
-        self.app.config.frame_sampling = n
-        self.sampling_value_label.configure(text=f"Every {n} frame(s)")
-        self._schedule_save()
-
-    def _on_multi_skull_changed(self) -> None:
-        self.app.config.multiple_skull_detection = self.multi_skull_var.get()
-        self._schedule_save()
-
-    def _on_marker_changed(self) -> None:
-        self.app.config.marker_name = self.marker_name_var.get().strip()[:MARKER_NAME_MAX_LENGTH] or "Kill"
-        self.app.config.marker_color = self.marker_color_var.get()
-        self._schedule_save()
-
     def _on_developer_mode_changed(self) -> None:
         self.app.config.developer_mode = self.developer_mode_var.get()
         self.flush_pending_save(force=True)
         self.app.refresh_developer_mode()
 
     def _save(self) -> None:
-        self._on_marker_changed()
         if self.flush_pending_save(force=True):
             dialogs.show_info(self.app.root, self.colors, "Settings Saved", "Your settings have been saved.")
 
     # ------------------------------------------------------------------
+    def schedule_save(self) -> None:
+        """Writes the settings shortly after the last change (the BOOKMARKING page's settings use this too)."""
+        self._schedule_save()
+
     def _schedule_save(self) -> None:
         if self._save_job is not None:
             self.after_cancel(self._save_job)
