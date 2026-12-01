@@ -101,6 +101,31 @@ class AddingSkullImages(SetupCase):
         self.assertEqual(list(self.manifest()["reference_scales"]), ["White"])
 
 
+class PicturesAddedElsewhere(SetupCase):
+    def test_pictures_in_the_library_but_not_in_use_are_put_to_use(self):
+        cs.add_reference_image(self.image_file("Gold.png", helpers.GOLD_BGR))        # e.g. from the CALIBRATION page
+        self.assertEqual(self.session.reference_images, [])
+        self.assertEqual(setup.adopt_library_images(self.session), ["Gold"])
+        self.assertEqual([r.label for r in self.session.reference_images], ["Gold"])
+        self.assertEqual(list(self.manifest()["reference_scales"]), ["Gold"])
+        self.assertEqual(setup.adopt_library_images(self.session), [], "nothing left to adopt the second time")
+
+    def test_they_are_fitted_to_the_skull_size_already_learned(self):
+        setup.add_skull_images(self.session, [self.image_file("Gold.png", helpers.GOLD_BGR)])
+        learned = setup.learn_from_screenshot(self.session, screenshot(), BOX)
+        cs.add_reference_image(self.image_file("White big.png", helpers.WHITE_BGR, size=240, canvas=400))
+        setup.adopt_library_images(self.session)
+        white = next(r for r in self.session.reference_images if r.label == "White big")
+        self.assertAlmostEqual(white.image.shape[1] * white.scale, learned.onscreen_width, delta=1.0)
+
+    def test_a_pictures_already_in_use_keeps_the_size_it_was_learned_at(self):
+        setup.add_skull_images(self.session, [self.zoomed_gold()])
+        setup.learn_from_screenshot(self.session, screenshot(), BOX)
+        before = self.session.reference_images[0].scale
+        setup.adopt_library_images(self.session)
+        self.assertEqual(self.session.reference_images[0].scale, before)
+
+
 class LearningFromAScreenshot(SetupCase):
     def test_the_box_becomes_the_search_area_and_is_saved(self):
         setup.add_skull_images(self.session, [self.image_file("Gold.png", helpers.GOLD_BGR)])

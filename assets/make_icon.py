@@ -7,6 +7,7 @@ tool that bookmarks the kills) -- and writes:
     assets/app_icon.ico   16, 24, 32, 48, 64, 128 and 256 px frames, uncompressed 32-bit (the format Tk and every
                           Windows version read without fuss)
     assets/app_icon.png   the 256 px picture, for the README and for previews
+    assets/social_preview.png   1280 x 640 card for GitHub (repo Settings > Social preview): the icon, the name, a tagline
 
 Run it from the project folder to rebuild them:   .venv\\Scripts\\python.exe assets\\make_icon.py
 """
@@ -17,7 +18,7 @@ import os
 import struct
 import sys
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -106,12 +107,42 @@ def write_ico(path: str, frames: dict) -> None:
         handle.write(bytes(out))
 
 
+def _font(names, size):
+    for name in names:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def draw_social_preview(master: Image.Image) -> Image.Image:
+    """GitHub's link-card picture: dark, the icon on the left, the name and what it does on the right."""
+    width, height = 1280, 640
+    card = _gradient(1, (30, 33, 40), (14, 15, 18)).resize((width, height))
+    glow = Image.new("RGB", (width, height), (31, 106, 165))
+    glow_mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(glow_mask).ellipse((-200, 120, 760, 820), fill=90)
+    card = Image.composite(glow, card, glow_mask.filter(ImageFilter.GaussianBlur(120))).convert("RGBA")
+    icon = master.resize((380, 380), Image.LANCZOS)
+    card.alpha_composite(icon, (110, 130))
+    draw = ImageDraw.Draw(card)
+    bold = ["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+    regular = ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
+    draw.text((560, 190), "BF5 Edit Tool", font=_font(bold, 92), fill=(246, 248, 250, 255))
+    draw.text((564, 310), "Bookmark every kill.", font=_font(regular, 44), fill=(160, 205, 240, 255))
+    draw.text((564, 370), "Cut the dead air between them.", font=_font(regular, 44), fill=(160, 205, 240, 255))
+    draw.text((564, 470), "Python  ·  OpenCV  ·  DaVinci Resolve", font=_font(regular, 30), fill=(150, 156, 166, 255))
+    return card.convert("RGB")
+
+
 def main() -> None:
     master = draw_master()
     frames = {size: master.resize((size, size), Image.LANCZOS) for size in SIZES}
     write_ico(os.path.join(HERE, "app_icon.ico"), frames)
     frames[256].save(os.path.join(HERE, "app_icon.png"))
-    print("wrote app_icon.ico (%s) and app_icon.png" % ", ".join(str(s) for s in SIZES))
+    draw_social_preview(master).save(os.path.join(HERE, "social_preview.png"))
+    print("wrote app_icon.ico (%s), app_icon.png and social_preview.png" % ", ".join(str(s) for s in SIZES))
 
 
 if __name__ == "__main__":
