@@ -97,16 +97,29 @@ class UiTestCase(unittest.TestCase):
         self.assertEqual(self.errors, [], "uncaught exception inside a Tk callback:\n" + "\n".join(self.errors))
 
     # ------------------------------------------------------------------
+    def update_tk(self) -> None:
+        """One round of Tk events with Python's garbage collector paused. A callback that allocates just enough can
+        trigger a collection in the middle of event processing; any Tk image or variable it finalises is then deleted
+        on the Tcl side while Tk is still using it -- a native access violation inside update(). Collections still
+        happen, just between rounds, where it is safe."""
+        was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            self.root.update()
+        finally:
+            if was_enabled:
+                gc.enable()
+
     def pump(self, seconds: float) -> None:
         end = time.time() + seconds
         while time.time() < end:
-            self.root.update()
+            self.update_tk()
             time.sleep(0.01)
 
     def wait_for(self, condition, timeout: float = 20.0, message: str = "condition") -> None:
         start = time.time()
         while not condition():
-            self.root.update()
+            self.update_tk()
             time.sleep(0.02)
             if time.time() - start > timeout:
                 self.fail(f"timed out waiting for {message}")
