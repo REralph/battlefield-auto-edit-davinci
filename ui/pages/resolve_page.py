@@ -145,29 +145,43 @@ class ResolvePage(ctk.CTkFrame):
     # ------------------------------------------------------------------
     def _build_send_markers(self, parent, colors: dict) -> None:
         panel = ctk.CTkFrame(parent, fg_color=colors["panel"], corner_radius=10)
-        panel.pack(fill="x", pady=(0, 20))
+        panel.pack(fill="x", pady=(0, 8 if self.compact else 20))
         devtools.section_label(
             panel, self.app, colors, "SEND_MARKERS", "RESOLVE",
             pack_opts={"anchor": "w", "padx": 20, "pady": (12, 0)},
         )
         self.send_markers_frame = ctk.CTkFrame(panel, fg_color="transparent")
-        self.send_markers_frame.pack(fill="x", padx=20, pady=(14, 20))
+        self.send_markers_frame.pack(fill="x", padx=18 if self.compact else 20, pady=(12, 12) if self.compact else (14, 20))
         self._render_send_idle()
 
     def _render_send_idle(self) -> None:
         for child in self.send_markers_frame.winfo_children():
             child.destroy()
         count = len(self.app.events)
+        adjustment = self.app.session.bookmark_adjustment_seconds
+        if adjustment == 0:
+            note = "Bookmarks are placed exactly when the skull appears."
+        elif adjustment < 0:
+            note = f"Bookmarks are placed {abs(adjustment):g} s before the kill (change it in BOOKMARK SETTINGS below)."
+        else:
+            note = f"Bookmarks are placed {adjustment:g} s after the kill (change it in BOOKMARK SETTINGS below)."
+        if self.compact:
+            # One row: the button, and what it will do beside it. (The kill count is the row above.)
+            self.send_btn = devtools.dev_button(
+                self.send_markers_frame, self.app, self.colors, "SEND_TO_RESOLVE", "RESOLVE", "SEND_MARKERS",
+                text=f"SEND {count} MARKERS TO RESOLVE", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                font=("Segoe UI", 14, "bold"), height=40, state=("normal" if count else "disabled"), command=self.send_now,
+                pack_opts={"side": "left"},
+            )
+            ctk.CTkLabel(
+                self.send_markers_frame, text=note, font=("Segoe UI", 12), text_color=self.colors["text_secondary"],
+                wraplength=520, justify="left", anchor="w",
+            ).pack(side="left", padx=(16, 0))
+            return
         ctk.CTkLabel(
             self.send_markers_frame, text=f"Markers ready: {count}", font=("Segoe UI", 13, "bold"),
             text_color=self.colors["text_primary"],
         ).pack(anchor="w", pady=(0, 2))
-        adjustment = self.app.session.bookmark_adjustment_seconds
-        note = (
-            "Bookmarks are placed at the exact detected time."
-            if adjustment == 0
-            else f"Bookmarks are shifted {adjustment:+.2f}s from the detected time (set in CALIBRATE)."
-        )
         ctk.CTkLabel(
             self.send_markers_frame, text=note, font=("Segoe UI", 11), text_color=self.colors["text_secondary"],
         ).pack(anchor="w", pady=(0, 10))

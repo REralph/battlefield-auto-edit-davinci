@@ -1,10 +1,13 @@
 """
 ui/pages/bookmark_page.py
 ----------------------------
-BOOKMARKING: the second tab. One button starts bookmarking the kills in the loaded video (ANALYSE VIDEO), and a
-second, shaded-until-there-is-something-to-send button sends the bookmarks to DaVinci Resolve.
+BOOKMARKING: the second tab, top to bottom:
 
-Above them sits SKULL SETUP, a drop-down in two steps (add skull images; upload a screenshot and drag the search box).
+  1. START BOOKMARKING   one row: the button and its progress / result
+  2. KILLS FOUND         one row: the count, and REVIEW MARKERS
+  3. SEND TO RESOLVE     one row: the button (shaded until there is something to send) and what it will do
+  4. SKULL SETUP         a drop-down in two steps (add skull images; upload a screenshot and drag the search box)
+  5. BOOKMARK SETTINGS   how the kills are found and where the bookmarks land, each with a "!" explanation
 
 The top bar carries two small controls: a gear that opens the CALIBRATION page (what the skull looks like, where it
 appears, when to place the bookmark) and a status button that shows whether Resolve is connected -- click it to
@@ -17,6 +20,7 @@ import customtkinter as ctk
 
 import ui.devtools as devtools
 from ui.pages.analyse_page import AnalysePage
+from ui.bookmark_settings import BookmarkSettingsPanel
 from ui.pages.resolve_page import ResolvePage
 from ui.skull_setup_panel import SkullSetupPanel
 
@@ -37,13 +41,15 @@ class BookmarkPage(ctk.CTkFrame):
         self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.body.pack(fill="both", expand=True, padx=20, pady=(0, 10))
 
+        self.analyse_section = AnalysePage(self.body, app, colors, standalone=False)      # rows 1 and 2
+        self.analyse_section.pack(fill="x", padx=8)
+        self.resolve_section = ResolvePage(self.body, app, colors, standalone=False, compact=True)   # row 3
+        self.resolve_section.pack(fill="x", padx=8)
         # What the skull looks like and where it appears -- two quick steps in a drop-down, open while still missing.
         self.skull_setup = SkullSetupPanel(self.body, app, colors, on_change=self._on_setup_changed)
-        self.skull_setup.pack(fill="x", padx=8, pady=(0, 6))
-        self.analyse_section = AnalysePage(self.body, app, colors, standalone=False)
-        self.analyse_section.pack(fill="x", padx=8)
-        self.resolve_section = ResolvePage(self.body, app, colors, standalone=False, compact=True)
-        self.resolve_section.pack(fill="x", padx=8, pady=(6, 0))
+        self.skull_setup.pack(fill="x", padx=8, pady=(0, 8))
+        self.settings_panel = BookmarkSettingsPanel(self.body, app, colors)
+        self.settings_panel.pack(fill="x", padx=8, pady=(0, 16))
 
         # Top right, packed after the title so they sit at the right edge: the gear first (rightmost), then the
         # Resolve status button to its left.
@@ -62,8 +68,16 @@ class BookmarkPage(ctk.CTkFrame):
         """A skull image or the search box changed: whether bookmarking can start may have changed with it."""
         self.analyse_section.refresh()
 
+    def on_developer_mode_changed(self) -> None:
+        """Developer Mode shows the RESOLVE diagnostics under the send row (the main window tells each page)."""
+        self.resolve_section.on_developer_mode_changed()
+
+    def shutdown(self) -> None:
+        self.settings_panel.shutdown()      # a bookmark time still waiting for its delayed save is written now
+
     def refresh(self) -> None:
         self.skull_setup.refresh()          # the CALIBRATION page may have changed the same things
+        self.settings_panel.refresh()
         for section in (self.analyse_section, self.resolve_section):
             if hasattr(section, "refresh"):
                 section.refresh()

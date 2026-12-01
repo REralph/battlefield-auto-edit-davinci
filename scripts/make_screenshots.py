@@ -7,8 +7,8 @@ calibration (every path is redirected to a temporary folder). Windows only, like
 
     .venv\\Scripts\\python.exe scripts\\make_screenshots.py
 
-Writes bookmarking.png (after an analysis), preview.png (reviewing the markers) and skull-setup.png (the SKULL SETUP
-drop-down with a screenshot and its search box).
+Writes bookmarking.png (after an analysis: the three rows, then BOOKMARK SETTINGS with one "!" open), preview.png
+(reviewing the markers) and skull-setup.png (the SKULL SETUP drop-down with a screenshot and its search box).
 """
 
 from __future__ import annotations
@@ -79,9 +79,17 @@ class Screenshots(AnalysisReadyCase):
         cv2.imwrite(os.path.join(OUT_DIR, name), grab(self.root))
         print("wrote", name)
 
+    def scroll_body_to(self, widget) -> None:
+        """Scrolls the BOOKMARKING page so `widget` is at the top of the visible area."""
+        body = self.app.pages["BOOKMARKING"].body
+        self.pump(0.3)
+        total = max(1, body.winfo_height())
+        body._parent_canvas.yview_moveto(max(0.0, (widget.winfo_y() - 4) / total))
+        self.pump(0.3)
+
     def test_render(self):
         import core.calibration_store as calibration_store
-        self.root.geometry("1300x860")
+        self.root.geometry("1300x1000")
         for label, colour in (("Gold Skull", helpers.GOLD_BGR), ("White Skull", helpers.WHITE_BGR)):
             source = os.path.join(self.state_dir, f"{label}.png")           # the library holds what the fixture calibrated
             cv2.imwrite(source, helpers.make_reference_image(colour))
@@ -90,6 +98,9 @@ class Screenshots(AnalysisReadyCase):
 
         self.app.show_page("BOOKMARKING")
         self.app.skull_setup.section.set_expanded(False)                     # a set-up app keeps the drop-down shut
+        settings = self.app.pages["BOOKMARKING"].settings_panel
+        settings.set_lead_in(2.5)                                            # the bookmark time, and one "!" opened to show it
+        settings.help_marks[0].set_open(True)
         self.save("bookmarking.png")
 
         self.app.show_page("PREVIEW")
@@ -117,6 +128,7 @@ class Screenshots(AnalysisReadyCase):
         panel._on_drag(types.SimpleNamespace(x=end[0], y=end[1]))
         panel._on_release(types.SimpleNamespace(x=end[0], y=end[1]))
         self.wait_for(lambda: not panel._working, 60, "the skull to be measured")
+        self.scroll_body_to(panel)
         self.save("skull-setup.png")
         self.assertEqual(self.errors, [])
 

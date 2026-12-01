@@ -13,7 +13,7 @@ Two kinds of chip:
   they take no layout space, so switching them on or off never moves anything. Visible while the
   REF CODES switch at the top right of the window is on (MainWindow.set_reference_codes()); that
   switch turns itself off after REFERENCE_CODES_SECONDS.
-* Diagnostic readouts (`overlay=False`): the live-value chips in ANALYSIS' debug strip. They are
+* Diagnostic readouts (`overlay=False`): live-value chips in a packed strip (no page has one at the moment). They are
   part of Developer Mode (SETTINGS), which also reveals the larger diagnostic panels, and they do
   occupy layout space like the panels they sit in.
 
@@ -93,10 +93,39 @@ def flush_codes() -> None:
         pass
 
 
+_flush_owner = None     # the window the one pending "write the numbers" timer was set on
+
+
+def schedule_flush(widget) -> None:
+    """Writes newly assigned numbers to disk a moment from now -- ONE timer for any number of new chips, set on the
+    chip's window. (A timer per chip, set on the chip itself, left dozens of timers pointing at widgets that were
+    destroyed again before they fired -- Tcl's "invalid command name" errors, every one handled by Tk's background-error
+    machinery in the middle of event processing.)"""
+    global _flush_owner
+    owner = _flush_owner
+    try:
+        if owner is not None and owner.winfo_exists():
+            return                              # already pending on a window that is still alive
+    except tk.TclError:
+        pass
+    try:
+        top = widget.winfo_toplevel()
+        _flush_owner = top
+        top.after(400, _run_scheduled_flush)
+    except tk.TclError:
+        _flush_owner = None
+
+
+def _run_scheduled_flush() -> None:
+    global _flush_owner
+    _flush_owner = None
+    flush_codes()
+
+
 def reset_code_table() -> None:
     """Forget the in-memory table so it is re-read from TABLE_PATH (tests point TABLE_PATH somewhere temporary)."""
-    global _table, _table_dirty
-    _table, _table_dirty = None, False
+    global _table, _table_dirty, _flush_owner
+    _table, _table_dirty, _flush_owner = None, False, None
 
 
 def is_enabled(app) -> bool:
@@ -222,7 +251,7 @@ class DevRef(ctk.CTkLabel):
         self.bind("<Leave>", self._on_leave)
         _registry.append(self)
         if _table_dirty:
-            self.after(400, flush_codes)
+            schedule_flush(self)
 
     def set_visible(self, visible: bool, pack_opts: Optional[dict] = None) -> None:
         if self.overlay:

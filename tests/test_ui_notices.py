@@ -244,7 +244,7 @@ class UsageIsLogged(UiTestCase):
 
     def test_a_changed_setting_is_recorded_once_it_is_saved_and_an_unchanged_one_is_not(self):
         settings = self.app.pages["SETTINGS"]
-        settings._on_confidence_changed(0.91)
+        self.app.pages["BOOKMARKING"].settings_panel._on_confidence_changed(0.91)
         settings.flush_pending_save(force=True)
         self.assertIn("setting.changed key=confidence_threshold value=0.91", self.log())
         before = self.log().count("setting.changed")

@@ -36,9 +36,8 @@ def build_overlay_image(frame_bgr, event: Event, box_mode: bool = False, show_co
     """
     Draws one box per detected skull (or, if box_mode=True, one box around the whole event)
     onto a full-resolution copy of the frame -- no scaling applied here. Shared between
-    PreviewPanel (which applies its own zoom/fit scaling on top) and ANALYSE's lightweight
-    live-scan preview (ui/live_preview.py, which just fits it to a small fixed size and, per
-    the simplified workflow, hides the raw confidence percentage via show_confidence=False).
+    PreviewPanel (which applies its own zoom/fit scaling on top) and any smaller read-only view that wants
+    the boxes without the raw confidence percentage (show_confidence=False).
     """
     rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
     pil_image = Image.fromarray(rgb)

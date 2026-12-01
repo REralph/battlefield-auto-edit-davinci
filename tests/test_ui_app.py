@@ -90,7 +90,9 @@ class AnalysisFlow(AnalysisReadyCase):
             self.assertTrue(os.path.isfile(os.path.join(self.out_dir, name)), name)
         self.assertEqual(len(json.loads(helpers.read_text(os.path.join(self.out_dir, "detections.json")))), 2)
         self.assertIn("Analysis complete. 2 events", helpers.read_text(os.path.join(self.out_dir, "analysis_log.txt")))
-        self.assertIn("2 marker(s) found", " ".join(self.texts(self.app.analyse_section.progress_panel)))
+        analyse = self.app.analyse_section
+        self.assertEqual(analyse.markers_count_label.cget("text"), "2")
+        self.assertIn("2 kills found", " ".join(self.texts(analyse.progress_panel)))
 
     def test_preview_page_lists_every_event_and_renders_it(self):
         self.run_analysis()
@@ -209,7 +211,7 @@ class AnalysisFailures(AnalysisReadyCase):
         self.assertEqual(len(self.app.events), 2)
         self.assertIn("RESULT FILES NOT SAVED", self.error_dialog_titles())
         resolve = self.app.resolve_section
-        self.assertTrue(any("Markers ready: 2" in t for t in self.texts(resolve.send_markers_frame)))
+        self.assertTrue(any("SEND 2 MARKERS TO RESOLVE" in t for t in self.texts(resolve.send_markers_frame)))
 
     def test_log_write_failures_never_abort_the_scan(self):
         real_open = open
@@ -290,7 +292,7 @@ class QueueAndVideoLoading(UiTestCase):
         self.app.show_page("BOOKMARKING")
         self.pump(0.3)
         page = self.app.bookmark_page
-        self.assertIn("NO VIDEO YET", self.texts(page), "nothing uploaded yet: a pointer to UPLOAD, not an error")
+        self.assertTrue(any(t.startswith("NO VIDEO YET") for t in self.texts(page)), "nothing uploaded yet: a pointer to UPLOAD, not an error")
         self.assertIn("GO TO UPLOAD", self.texts(page))
         self.assertEqual(str(self.app.resolve_section.send_btn.cget("state")), "disabled", "shaded until there are markers")
         self.assertIn("SEND 0 MARKERS TO RESOLVE", self.texts(page))
@@ -404,9 +406,9 @@ class QueueAndVideoLoading(UiTestCase):
         self.assertEqual(self.app.check_analysis_readiness().state, "CALIBRATION_ERROR")
 
     def test_closing_the_window_saves_a_setting_changed_a_moment_ago(self):
-        settings = self.app.pages["SETTINGS"]
-        settings.multi_skull_var.set(False)
-        settings._on_multi_skull_changed()        # a debounced save is now pending
+        panel = self.app.pages["BOOKMARKING"].settings_panel
+        panel.multi_skull_var.set(False)
+        panel._on_multi_changed()                 # a debounced save is now pending
         self.assertTrue(self.app.config.enable_neighbor_validation)
         self.assertFalse(os.path.exists(config_module.CONFIG_PATH))
         self.app._on_close()
@@ -420,9 +422,9 @@ class QueueAndVideoLoading(UiTestCase):
 
 class SettingsBehaviour(UiTestCase):
     def test_changes_apply_at_once_and_are_written_after_a_pause(self):
-        settings = self.app.pages["SETTINGS"]
-        settings._on_confidence_changed(0.9)
-        settings._on_sampling_changed(7)
+        panel = self.app.pages["BOOKMARKING"].settings_panel
+        panel._on_confidence_changed(0.9)
+        panel._on_sampling_changed(7)
         self.assertEqual((self.app.config.confidence_threshold, self.app.config.frame_sampling), (0.9, 7))
         self.assertFalse(os.path.exists(config_module.CONFIG_PATH), "not written on every slider step")
         self.pump(0.7)
@@ -430,39 +432,40 @@ class SettingsBehaviour(UiTestCase):
         self.assertEqual((saved.confidence_threshold, saved.frame_sampling), (0.9, 7))
 
     def test_a_slider_drag_writes_the_file_once(self):
-        settings = self.app.pages["SETTINGS"]
+        panel = self.app.pages["BOOKMARKING"].settings_panel
         with mock.patch("ui.pages.settings_page.save_config", wraps=config_module.save_config) as save:
             for value in (0.55, 0.6, 0.65, 0.7, 0.75, 0.8):
-                settings._on_confidence_changed(value)
+                panel._on_confidence_changed(value)
             self.pump(0.7)
         self.assertEqual(save.call_count, 1)
 
     def test_marker_name_and_colour_apply_without_pressing_save(self):
-        settings = self.app.pages["SETTINGS"]
-        settings.marker_name_var.set("Frag")
-        settings.marker_color_var.set("Cyan")
+        panel = self.app.pages["BOOKMARKING"].settings_panel
+        panel.marker_name_var.set("Frag")
+        panel.marker_color_var.set("Cyan")
         self.assertEqual((self.app.config.marker_name, self.app.config.marker_color), ("Frag", "Cyan"))
-        settings.marker_name_var.set("   ")
+        panel.marker_name_var.set("   ")
         self.assertEqual(self.app.config.marker_name, "Kill", "a blank name never reaches Resolve")
         self.pump(0.7)
         self.assertEqual(load_config().marker_color, "Cyan")
 
     def test_save_settings_button_writes_immediately_and_confirms(self):
         settings = self.app.pages["SETTINGS"]
-        settings.marker_name_var.set("Clip")
+        self.app.pages["BOOKMARKING"].settings_panel.marker_name_var.set("Clip")
         settings._save()
         self.assertEqual(load_config().marker_name, "Clip")
         self.assertTrue(self.dialogs.show_info.called)
 
     def test_a_failing_save_is_reported_once_and_the_settings_still_apply(self):
         settings = self.app.pages["SETTINGS"]
+        panel = self.app.pages["BOOKMARKING"].settings_panel
         with mock.patch("os.replace", side_effect=OSError("There is not enough space on the disk")):
             for value in (0.6, 0.7):
-                settings._on_confidence_changed(value)
+                panel._on_confidence_changed(value)
                 settings.flush_pending_save()
         self.assertEqual(self.app.config.confidence_threshold, 0.7)
         self.assertEqual(self.error_dialog_titles().count("SETTINGS COULD NOT BE SAVED"), 1)
-        settings._on_confidence_changed(0.8)       # space freed: the next change saves normally
+        panel._on_confidence_changed(0.8)          # space freed: the next change saves normally
         self.assertTrue(settings.flush_pending_save())
         self.assertEqual(load_config().confidence_threshold, 0.8)
 
