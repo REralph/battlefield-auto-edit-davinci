@@ -152,17 +152,18 @@ class SkullSetupPanel(ctk.CTkFrame):
         self.area_tab.pack_forget()
         (self.images_tab if name == IMAGES_TAB else self.area_tab).pack(fill="x")
 
-    def refresh(self) -> None:
+    def refresh(self, adopt: bool = True) -> None:
         """Re-reads the session: the skull images, the saved box and the one-line status. Called whenever the page is
-        shown, because the CALIBRATION page can change the same things."""
-        if not getattr(self.app, "analysis_running", False):
+        shown, because the CALIBRATION page can change the same things. `adopt=False` skips putting library pictures to
+        use (right after a reset that could not delete every file, they must not come straight back)."""
+        if adopt and not getattr(self.app, "analysis_running", False):
             try:
                 adopted = skull_setup.adopt_library_images(self.app.session)
             except OSError:
                 adopted = []                      # the picture is still used this time; saving it can wait
             if adopted:
                 app_log.event("skullsetup.images.adopted", count=len(adopted))
-        self._refresh_images()
+        self._refresh_images(session_only=not adopt)
         self._refresh_saved_note()
         self._draw_canvas()
         text, ready = skull_setup.describe_state(self.app.session)
@@ -186,11 +187,14 @@ class SkullSetupPanel(ctk.CTkFrame):
     # ------------------------------------------------------------------
     # Step 1: skull images
     # ------------------------------------------------------------------
-    def _refresh_images(self) -> None:
+    def _refresh_images(self, session_only: bool = False) -> None:
         for child in self.image_list.winfo_children():
             child.destroy()
         self._thumbs = []
         filenames = calibration_store.list_reference_images()
+        if session_only:                                   # list only what detection is using right now
+            in_use = {ref.label for ref in self.app.session.reference_images}
+            filenames = [name for name in filenames if os.path.splitext(name)[0] in in_use]
         if not filenames:
             ctk.CTkLabel(self.image_list, text="No skull images yet.", text_color=self.colors["text_secondary"]).pack(anchor="w")
             return

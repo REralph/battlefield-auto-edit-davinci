@@ -377,7 +377,7 @@ class ReferenceCodesTests(UiTestCase):
 
     def test_a_dialog_opened_while_the_codes_are_on_shows_its_codes(self):
         from ui.main_window import COLORS
-        from ui.pages.settings_page import ManageCalibrationDialog
+        from ui.manage_calibration_dialog import ManageCalibrationDialog
         self.switch_on()
         dialog = ManageCalibrationDialog(self.root, self.app, COLORS)
         self.pump(0.3)

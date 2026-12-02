@@ -28,9 +28,9 @@ UPLOAD  →  BOOKMARKING  →  EDITING  →  SETTINGS          (CALIBRATION: gea
 | Where | What it does |
 |---|---|
 | **UPLOAD** | Nothing but one big drop box: drag a recording onto it (or click to SELECT VIDEO). As soon as the video has loaded the app takes you to BOOKMARKING. (If you are already on another tab when it finishes loading, you are left where you are.) |
-| **BOOKMARKING** | Top to bottom: **1. START BOOKMARKING** (one row: the button, then a progress bar while it runs, then "Finished -- N kills found" with BOOKMARK AGAIN); **2. KILLS FOUND** (one row: the count, going up as it works, and REVIEW MARKERS, which opens PREVIEW); **3. SEND N MARKERS TO RESOLVE** (one row: the button, shaded until there is something to send, and what it will do); then **SKULL SETUP** and **BOOKMARK SETTINGS** (both below). At the top: a small **gear** (opens CALIBRATION) and a small **Resolve status button** -- it shows whether Resolve is connected, and clicking it reconnects. |
+| **BOOKMARKING** | Top to bottom: **1. START BOOKMARKING** (one row: the button, then a progress bar while it runs, then "Finished -- N kills found" with BOOKMARK AGAIN); **2. KILLS FOUND** (one row: the count, going up as it works, and REVIEW MARKERS, which opens PREVIEW); **3. SEND N MARKERS TO RESOLVE** (one row: the button, shaded until there is something to send, and what it will do); then **SKULL SETUP**, **BOOKMARK SETTINGS** and **CALIBRATION** (MANAGE CALIBRATION: inspect what is saved, or reset it) -- all below. At the top: a small **gear** (opens CALIBRATION) and a small **Resolve status button** -- it shows whether Resolve is connected, and clicking it reconnects. |
 | **EDITING** | Cut the blank gaps out between your kills: finds every long gap with no kill in it, builds a new, shorter timeline in Resolve (and can render it to a video file), joined where the camera is doing the same thing on both sides. You accept the cuts before anything is built. |
-| **SETTINGS** | Calibration management and Developer Mode. (Detection confidence, frame sampling, multiple skulls, the marker name and colour, and the bookmark time moved to BOOKMARKING, next to the button that uses them.) |
+| **SETTINGS** | Developer Mode (and Save Settings) -- nothing else. Everything about bookmarking lives on the BOOKMARKING tab: the settings, the skull setup and the calibration. |
 | **CALIBRATION** *(gear on BOOKMARKING)* | Teach the app what the skull looks like and where it appears -- done once, remembered permanently: skull images (any skull or colour you upload), 5-10 second test clips you can step through frame by frame, the search area, the **BOOKMARK TIMING** timeline (below), and the tests. |
 | **PREVIEW** *(via REVIEW MARKERS)* | Step through the detected events with box overlays and zoom, add a marker by hand, delete one. |
 
@@ -134,7 +134,7 @@ The dotted line is the viewer's current frame. Marking a new clip clears the mar
 
 ## How detection works
 
-One pass over the video. For each *sampled* frame (every Nth, see SETTINGS):
+One pass over the video. For each *sampled* frame (every Nth, see BOOKMARK SETTINGS on the BOOKMARKING tab):
 
 ```
 crop to the calibrated region
@@ -342,6 +342,8 @@ BF5_Auto_Marker/
 │   ├── window_perf.py             cheap resizing and monitor changes (see below)
 │   ├── app_icon.py                the window/taskbar icon (and the Windows taskbar identity)
 │   ├── skull_setup_panel.py       the SKULL SETUP drop-down on BOOKMARKING
+│   ├── bookmark_settings.py       BOOKMARK SETTINGS (with the "!" help, help_mark.py) on BOOKMARKING
+│   ├── manage_calibration_dialog.py  the CALIBRATION card on BOOKMARKING + the MANAGE CALIBRATION window
 │   ├── pages/                     upload_page (+ video), bookmark_page (+ analyse/resolve), edit_page,
 │   │                              calibrate_page, preview_page, settings_page
 │   └── …                          scrubber, timelines, preview panels, dialogs; devtools.py = the reference-code chips
