@@ -283,7 +283,7 @@ class BookmarkAdjustmentEntry(CalibratePageCase):
 
 class ResetCalibration(CalibratePageCase):
     def test_reset_works_even_while_a_preview_clip_is_open(self):
-        from ui.pages.settings_page import ManageCalibrationDialog
+        from ui.manage_calibration_dialog import ManageCalibrationDialog
         from ui.main_window import COLORS
         self.add_library()
         self.run_background_action(self.page._on_auto_detect)
@@ -309,7 +309,7 @@ class ResetCalibration(CalibratePageCase):
 
     def test_reset_reports_files_it_could_not_delete_but_still_clears_the_app(self):
         from unittest import mock
-        from ui.pages.settings_page import ManageCalibrationDialog
+        from ui.manage_calibration_dialog import ManageCalibrationDialog
         from ui.main_window import COLORS
         self.add_library()
         dialog = ManageCalibrationDialog(self.root, self.app, COLORS)

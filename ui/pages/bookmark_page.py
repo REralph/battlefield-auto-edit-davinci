@@ -8,6 +8,7 @@ BOOKMARKING: the second tab, top to bottom:
   3. SEND TO RESOLVE     one row: the button (shaded until there is something to send) and what it will do
   4. SKULL SETUP         a drop-down in two steps (add skull images; upload a screenshot and drag the search box)
   5. BOOKMARK SETTINGS   how the kills are found and where the bookmarks land, each with a "!" explanation
+  6. CALIBRATION         what is saved (skull images, search box, bookmark time) and MANAGE CALIBRATION / reset
 
 The top bar carries two small controls: a gear that opens the CALIBRATION page (what the skull looks like, where it
 appears, when to place the bookmark) and a status button that shows whether Resolve is connected -- click it to
@@ -21,6 +22,7 @@ import customtkinter as ctk
 import ui.devtools as devtools
 from ui.pages.analyse_page import AnalysePage
 from ui.bookmark_settings import BookmarkSettingsPanel
+from ui.manage_calibration_dialog import CalibrationCard
 from ui.pages.resolve_page import ResolvePage
 from ui.skull_setup_panel import SkullSetupPanel
 
@@ -49,7 +51,9 @@ class BookmarkPage(ctk.CTkFrame):
         self.skull_setup = SkullSetupPanel(self.body, app, colors, on_change=self._on_setup_changed)
         self.skull_setup.pack(fill="x", padx=8, pady=(0, 8))
         self.settings_panel = BookmarkSettingsPanel(self.body, app, colors)
-        self.settings_panel.pack(fill="x", padx=8, pady=(0, 16))
+        self.settings_panel.pack(fill="x", padx=8, pady=(0, 8))
+        self.calibration_card = CalibrationCard(self.body, app, colors)
+        self.calibration_card.pack(fill="x", padx=8, pady=(0, 16))
 
         # Top right, packed after the title so they sit at the right edge: the gear first (rightmost), then the
         # Resolve status button to its left.
@@ -74,6 +78,14 @@ class BookmarkPage(ctk.CTkFrame):
 
     def shutdown(self) -> None:
         self.settings_panel.shutdown()      # a bookmark time still waiting for its delayed save is written now
+
+    def on_calibration_reset(self) -> None:
+        """RESET CALIBRATION (the card at the bottom) emptied the calibration: show it empty everywhere on this page.
+        Nothing is re-adopted from the library here -- a file that could not be deleted is reported by the reset itself."""
+        self.skull_setup.refresh(adopt=False)
+        self.settings_panel.refresh()
+        self.analyse_section.refresh()
+        self.resolve_section.refresh()
 
     def refresh(self) -> None:
         self.skull_setup.refresh()          # the CALIBRATION page may have changed the same things

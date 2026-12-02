@@ -61,9 +61,75 @@ class PageLayout(BookmarkPageCase):
         for name in ("confidence_value_label", "sampling_value_label", "multi_skull_var", "marker_name_var", "marker_color_var"):
             self.assertFalse(hasattr(settings, name), name)
         self.assertEqual([w for w in self.widgets(settings) if isinstance(w, ctk.CTkSlider)], [], "no sliders left here")
+
+    def test_the_settings_page_keeps_only_what_has_nothing_to_do_with_bookmarking(self):
+        settings = self.app.pages["SETTINGS"]
         text = " ".join(self.texts(settings))
-        self.assertIn("BOOKMARKING", text, "it says where the settings went")
-        self.assertIn("MANAGE CALIBRATION", text)
+        for gone in ("MANAGE CALIBRATION", "CALIBRATION", "Detection confidence", "Marker name", "OPEN BOOKMARKING", "moved to the BOOKMARKING"):
+            self.assertNotIn(gone, text)
+        self.assertIn("Developer Mode", text)
+        self.assertEqual(sorted(self.buttons(settings)), ["Save Settings"])
+        self.assertFalse(hasattr(settings, "_open_manage_calibration"))
+
+
+class CalibrationOnTheBookmarkingPage(BookmarkPageCase):
+    def image_file(self, name="Gold.png"):
+        import cv2
+        from tests import helpers
+        path = os.path.join(self.state_dir, name)
+        cv2.imwrite(path, helpers.make_reference_image(helpers.GOLD_BGR, size=240, canvas=400))
+        return path
+
+    def open_dialog(self):
+        from ui.manage_calibration_dialog import ManageCalibrationDialog
+        self.page.calibration_card.manage_btn.invoke()
+        self.pump(0.2)
+        dialogs = [w for w in self.root.winfo_children() if isinstance(w, ManageCalibrationDialog)]
+        self.assertEqual(len(dialogs), 1)
+        return dialogs[0]
+
+    def test_the_calibration_card_is_the_last_thing_on_the_page_with_its_old_codes(self):
+        card = self.page.calibration_card
+        self.assertGreater(card.winfo_rooty(), self.panel.winfo_rooty())
+        self.assertIn("CALIBRATION", self.texts(card))
+        self.assertIn("MANAGE CALIBRATION", self.texts(card))
+        from ui import devtools
+        self.assertEqual(devtools.code_for("section:CALIBRATION_MANAGEMENT"), devtools.code_for("section:CALIBRATION_MANAGEMENT"))
+
+    def test_the_button_opens_the_manage_calibration_window(self):
+        dialog = self.open_dialog()
+        texts = " ".join(self.texts(dialog))
+        self.assertIn("CURRENT CALIBRATION", texts)
+        self.assertIn("RESET CALIBRATION", texts)
+        dialog.destroy()
+
+    def test_resetting_clears_this_page_too(self):
+        import core.skull_setup as skull_setup
+        skull_setup.add_skull_images(self.app.session, [self.image_file()])
+        self.app.session.bookmark_adjustment_seconds = -2.5
+        self.panel.lead_in_var.set("2.5")
+        self.page.refresh()
+        self.assertIn("✓ Gold.png", self.texts(self.page.skull_setup.image_list))
+        dialog = self.open_dialog()
+        dialog._reset()
+        dialog._reset()
+        self.pump(0.3)
+        self.assertIn("No skull images yet.", self.texts(self.page.skull_setup.image_list))
+        self.assertEqual(self.page.skull_setup.section.status_label.cget("text"), "needs setting up")
+        self.assertEqual(self.panel.lead_in_var.get(), "0")
+        self.assertEqual(cs.list_reference_images(), [])
+
+    def test_a_reset_that_could_not_delete_a_file_does_not_bring_it_straight_back(self):
+        import core.skull_setup as skull_setup
+        skull_setup.add_skull_images(self.app.session, [self.image_file()])
+        dialog = self.open_dialog()
+        with mock.patch.object(cs, "reset", side_effect=OSError("Could not remove: Gold.png: in use")):
+            dialog._reset()
+            dialog._reset()
+        self.pump(0.3)
+        self.assertEqual(self.app.session.reference_images, [])
+        self.assertIn("No skull images yet.", self.texts(self.page.skull_setup.image_list))
+        self.assertIn("RESET INCOMPLETE", [call.args[2] for call in self.dialogs.show_error.call_args_list])
 
 
 class TheSettingsStillWork(BookmarkPageCase):

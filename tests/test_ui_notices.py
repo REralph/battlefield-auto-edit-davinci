@@ -190,7 +190,7 @@ class FailuresAreBannersNotPopUps(UiTestCase):
 class ResetNeedsTwoClicks(UiTestCase):
     def open_dialog(self):
         from ui.main_window import COLORS
-        from ui.pages.settings_page import ManageCalibrationDialog
+        from ui.manage_calibration_dialog import ManageCalibrationDialog
         dialog = ManageCalibrationDialog(self.root, self.app, COLORS)
 
         def close():
