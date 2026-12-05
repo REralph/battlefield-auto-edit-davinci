@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -451,8 +452,11 @@ class FakeCurrentTimeline:
 
 
 class FakeMediaPool:
-    def __init__(self, root, from_clips="ok", existing_names=(), append_ok=True, off_by=0, verify_fails=False):
+    def __init__(self, root, from_clips="ok", existing_names=(), append_ok=True, off_by=0, verify_fails=False,
+                 import_mode="ok"):
         self.root = root
+        self.import_mode = import_mode          # "ok" | "refuses" | "raises"
+        self.imports = []                       # the path lists ImportMedia was asked for
         self.from_clips = from_clips            # "ok" | "raises" | "none"
         self.existing = set(existing_names)
         self.append_ok = append_ok
@@ -464,6 +468,16 @@ class FakeMediaPool:
 
     def GetRootFolder(self):
         return self.root
+
+    def ImportMedia(self, paths):
+        self.imports.append(list(paths))
+        if self.import_mode == "raises":
+            raise RuntimeError("Resolve went away")
+        if self.import_mode == "refuses":
+            return []
+        clips = [FakeClip(path) for path in paths]
+        self.root.clips.extend(clips)
+        return clips
 
     def _build(self, infos, name="built"):
         items = [FakeTimelineItem(i["mediaPoolItem"], i["endFrame"] - i["startFrame"] + 1 - self.off_by) for i in infos]
@@ -502,6 +516,7 @@ class FakeCutProject:
 
     def __init__(self, pool):
         self.pool = pool
+        self.current_timeline = None            # what is open on the Edit page before anything is built
         self.set_current = []
         # --- render queue ---
         self.render_formats = {"MP4": "mp4", "QuickTime": "mov"}
@@ -524,6 +539,9 @@ class FakeCutProject:
 
     def GetMediaPool(self):
         return self.pool
+
+    def GetCurrentTimeline(self):
+        return self.current_timeline
 
     def SetCurrentTimeline(self, timeline):
         self.set_current.append(timeline)
@@ -616,12 +634,66 @@ class ResolveCutTests(unittest.TestCase):
         project = FakeCutProject(FakeMediaPool(root))
         self.assertIs(find_source_media_item(project, FakeCurrentTimeline(), self.SOURCE), deep)
 
-    def test_a_recording_that_is_not_in_resolve_says_so(self):
-        project = FakeCutProject(FakeMediaPool(FakeFolder([FakeClip(r"C:\other.mkv")])))
+    def recording_outside_resolve(self, **pool_kwargs):
+        """A recording that really is on disk, and a Resolve project whose Media Pool does not have it."""
+        path = os.path.join(helpers.make_temp_dir(self), "game.mkv")
+        helpers.write_text(path, "footage")
+        pool = FakeMediaPool(FakeFolder([FakeClip(r"C:\other.mkv")]), **pool_kwargs)
+        return path, FakeCutProject(pool), pool
+
+    def test_a_recording_that_is_not_in_resolve_is_added_to_the_media_pool(self):
+        path, project, pool = self.recording_outside_resolve()
+        result = create_cut_timeline(project, FakeCurrentTimeline(), path, self.segments, "cut")
+        self.assertEqual(pool.imports, [[os.path.normpath(path)]])
+        self.assertTrue(result.added_to_media_pool)
+        self.assertTrue(result.verified)
+        self.assertTrue(all(i["mediaPoolItem"] is pool.root.clips[-1] for i in pool.calls[0][2]), "built from the new item")
+
+    def test_it_is_added_only_once(self):
+        path, project, pool = self.recording_outside_resolve()
+        create_cut_timeline(project, FakeCurrentTimeline(), path, self.segments, "cut")
+        again = create_cut_timeline(project, FakeCurrentTimeline(), path, self.segments, "cut")
+        self.assertEqual(len(pool.imports), 1)
+        self.assertFalse(again.added_to_media_pool)
+
+    def test_a_recording_already_in_resolve_is_not_imported(self):
+        project, pool = self.make()
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+        self.assertEqual(pool.imports, [])
+        self.assertFalse(result.added_to_media_pool)
+
+    def test_a_project_with_no_timeline_open_will_do(self):
+        path, project, _pool = self.recording_outside_resolve()
+        self.assertTrue(create_cut_timeline(project, None, path, self.segments, "cut").verified)
+
+    def test_a_recording_resolve_will_not_take_is_explained_and_nothing_is_built(self):
+        path, project, pool = self.recording_outside_resolve(import_mode="refuses")
         with self.assertRaises(ResolveCutError) as raised:
+            create_cut_timeline(project, FakeCurrentTimeline(), path, self.segments, "x")
+        for words in ("game.mkv", "Media Pool", "Remux"):
+            self.assertIn(words, str(raised.exception))
+        self.assertEqual(pool.calls, [])
+
+    def test_an_import_that_blows_up_is_reported(self):
+        path, project, pool = self.recording_outside_resolve(import_mode="raises")
+        with self.assertRaisesRegex(ResolveCutError, "Resolve went away"):
+            create_cut_timeline(project, FakeCurrentTimeline(), path, self.segments, "x")
+        self.assertEqual(pool.calls, [])
+
+    def test_a_recording_that_has_been_moved_is_not_handed_to_resolve(self):
+        project = FakeCutProject(FakeMediaPool(FakeFolder([])))
+        with self.assertRaisesRegex(ResolveCutError, "game.mkv.*no longer at"):
             create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "x")
-        self.assertIn("game.mkv", str(raised.exception))
-        self.assertIn("Media Pool", str(raised.exception))
+        self.assertEqual(project.pool.imports, [])
+
+    def test_a_timeline_at_another_frame_rate_is_pointed_out(self):
+        for timeline_rate, expected in (("24", (60.0, 24.0)), ("60", None), ("29.97 DF", None)):
+            clip = FakeClip(self.SOURCE)
+            clip._props["FPS"] = 60.0
+            pool = FakeMediaPool(FakeFolder([clip]))
+            with mock.patch.object(FakeBuiltTimeline, "GetSetting", lambda self, key, rate=timeline_rate: rate, create=True):
+                result = create_cut_timeline(FakeCutProject(pool), FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+            self.assertEqual(result.frame_rates, expected, timeline_rate)
 
     def test_nothing_to_keep_is_refused(self):
         project, _ = self.make()

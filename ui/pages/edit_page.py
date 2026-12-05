@@ -37,7 +37,7 @@ from data.config import (
 from data.export import get_output_dir, output_dir_path
 from resolve.resolve_controller import (
     ResolveConnectionError, ResolveCutError, ResolveRenderError, create_cut_timeline, find_timeline_by_name,
-    get_current_project, get_current_timeline, get_resolve, render_timeline_to_file,
+    get_current_project, get_resolve, render_timeline_to_file,
 )
 from ui.help_mark import EyeMark
 from video.dead_air import (
@@ -100,6 +100,7 @@ class EditPage(ctk.CTkFrame):
         self._render_cancel = threading.Event()
         self._built_segments = None       # the kept footage the last cut timeline was built from ...
         self._built_name = None           # ... and its name, so a render can reuse it while it is still right
+        self._render_notes = ""           # what to add to the render's outcome about the timeline built for it
         self._last_default_dir = ""
         self._selected: Optional[Cut] = None
         self._preview_token = 0           # a newer selection makes an older, slower preview load stale
@@ -409,13 +410,14 @@ class EditPage(ctk.CTkFrame):
         cut_only = self._cut_only()
         self.mode_buttons.set(MODE_LABELS[self.app.config.edit_mode])
         self.create_btn.configure(text="CREATE SPLIT TIMELINE IN RESOLVE" if cut_only else "CREATE CUT TIMELINE IN RESOLVE")
+        added = " If the recording is not in Resolve's Media Pool yet, it is added for you."
         self.create_note.configure(text=(
             "Your timeline and your recording are never changed. A new timeline is made from your whole recording, split "
             "at every cut (like Ctrl+B) with the quiet pieces coloured orange, for you to delete. Unlocks once you accept "
-            "the cuts above." if cut_only else
+            "the cuts above." + added if cut_only else
             "Your timeline and your recording are never changed. The cut is built as a separate, new timeline in DaVinci "
             "Resolve (picture and sound together) without the quiet pieces; RENDER VIDEO FILE then renders it to a video "
-            "file through Resolve (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above."
+            "file through Resolve (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above." + added
         ))
 
     # ------------------------------------------------------------------
@@ -834,7 +836,7 @@ class EditPage(ctk.CTkFrame):
         try:
             resolve = get_resolve()
             project = get_current_project(resolve)
-            timeline = get_current_timeline(project)
+            timeline = project.GetCurrentTimeline()      # may be None: a project with no timeline yet will do
             result = create_cut_timeline(project, timeline, video_path, segments, name, highlight=highlight)
             built = None if highlight is not None else segments       # a split timeline is not one to render
             self.app.post_to_main(lambda: self._on_create_done(result, None, built, split=highlight is not None))
@@ -888,7 +890,23 @@ class EditPage(ctk.CTkFrame):
                 f"{result.placed_frames} frames where {result.expected_clips} / {result.expected_frames} were planned. "
                 "Check the joins in Resolve.", text_color=colors["danger"],
             )
+        if error is None:
+            self.result_label.configure(text=self.result_label.cget("text") + self._resolve_notes(result))
         self._refresh_state()
+
+    @staticmethod
+    def _resolve_notes(result) -> str:
+        """Lines to put under the outcome about what else happened in Resolve (and into the log); "" if nothing."""
+        notes = ""
+        if result.added_to_media_pool:
+            app_log.event("edit.import")
+            notes += "\nThe recording was not in Resolve yet, so it was added to the Media Pool."
+        if result.frame_rates:
+            recording, built = result.frame_rates
+            app_log.event("edit.frame_rate_differs", recording=round(recording, 3), timeline=round(built, 3))
+            notes += (f"\nHeads up: the new timeline runs at {built:g} fps but your recording is {recording:g} fps. To match "
+                      f"them, start a new Resolve project, set its timeline frame rate to {recording:g} and create it there.")
+        return notes
 
     def _on_save_list(self) -> None:
         if not self._plan_is_current():
@@ -939,6 +957,7 @@ class EditPage(ctk.CTkFrame):
         stem = os.path.splitext(os.path.basename(self.plan.video_path))[0]
         reuse = self._built_name if self._built_segments == tuple(tuple(s) for s in segments) else None
         self._rendering = True
+        self._render_notes = ""
         self._render_cancel.clear()
         self._hide_show_folder()
         self.create_btn.configure(state="disabled")
@@ -962,7 +981,7 @@ class EditPage(ctk.CTkFrame):
             project = get_current_project(resolve)
             timeline = find_timeline_by_name(project, reuse_name) if reuse_name else None
             if timeline is None:
-                built = create_cut_timeline(project, get_current_timeline(project), video_path, segments, create_name)
+                built = create_cut_timeline(project, project.GetCurrentTimeline(), video_path, segments, create_name)
                 if built.placed_clips is not None and built.placed_clips != built.expected_clips:
                     raise ResolveCutError(
                         f"Resolve built the timeline with {built.placed_clips} clip(s) where {built.expected_clips} were "
@@ -986,6 +1005,7 @@ class EditPage(ctk.CTkFrame):
 
     def _note_built(self, built, segments) -> None:
         self._built_segments, self._built_name = tuple(tuple(s) for s in segments), built.timeline_name
+        self._render_notes = self._resolve_notes(built)
 
     def _on_render_progress(self, percent: float, status: str) -> None:
         if not self._rendering:
@@ -1006,7 +1026,7 @@ class EditPage(ctk.CTkFrame):
             else:
                 app_log.error(f"EDIT: could not render the video: {error}")
             self.result_label.configure(
-                text=error if cancelled else f"Could not render the video: {error}",
+                text=(error if cancelled else f"Could not render the video: {error}") + self._render_notes,
                 text_color=colors["text_secondary"] if cancelled else colors["danger"],
             )
         else:
@@ -1017,7 +1037,8 @@ class EditPage(ctk.CTkFrame):
             )
             self.result_label.configure(
                 text=f"\u2713 VIDEO RENDERED \u2014 {os.path.basename(outcome.path)}  \u00b7  {file_size(outcome.size_bytes)}  "
-                f"\u00b7  {clock(outcome.seconds_taken)} to render  \u00b7  {outcome.format_note}\n{outcome.path}",
+                f"\u00b7  {clock(outcome.seconds_taken)} to render  \u00b7  {outcome.format_note}\n{outcome.path}"
+                + self._render_notes,
                 text_color=colors["success"],
             )
             self.show_folder_btn.pack(anchor="w", padx=20, pady=(0, 14))

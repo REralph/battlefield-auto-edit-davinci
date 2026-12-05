@@ -57,7 +57,6 @@ class UiTestCase(unittest.TestCase):
             (main_window, "get_current_timeline", lambda p: self.timeline),
             (edit_page, "get_resolve", lambda: object()),
             (edit_page, "get_current_project", lambda r: project),
-            (edit_page, "get_current_timeline", lambda p: self.timeline),
             (resolve_page, "check_connection_status", lambda: ResolveStatus(True, "Connected", "P", "T")),
         ):
             patcher = mock.patch.object(module, name, value)
