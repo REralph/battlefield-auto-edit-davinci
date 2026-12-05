@@ -511,6 +511,8 @@ class CutTimelineResult:
     timeline: object = field(default=None, repr=False, compare=False)   # the new Resolve timeline (to render next)
     quiet_pieces: int = 0                                                # pieces that should have been coloured ...
     coloured: int = 0                                                    # ... and how many Resolve really coloured
+    added_to_media_pool: bool = False                                    # the recording was not in Resolve until now
+    frame_rates: Optional[Tuple[float, float]] = None                    # (recording, new timeline) fps, if they differ
 
     @property
     def verified(self) -> bool:
@@ -546,9 +548,11 @@ def _same_file(first: str, second: str) -> bool:
 
 def find_source_media_item(project, timeline, source_path: str):
     """The Media Pool item for the recording at `source_path`: first among the clips already on the
-    current timeline (the usual case), then anywhere in the Media Pool. None if it isn't in Resolve."""
+    current timeline (the usual case; `timeline` may be None), then anywhere in the Media Pool. None if it isn't
+    in Resolve."""
     try:
-        for track in range(1, int(timeline.GetTrackCount("video")) + 1):
+        tracks = int(timeline.GetTrackCount("video")) if timeline is not None else 0
+        for track in range(1, tracks + 1):
             for item in timeline.GetItemListInTrack("video", track) or []:
                 pool_item = item.GetMediaPoolItem()
                 if pool_item is not None and _same_file(pool_item.GetClipProperty("File Path") or "", source_path):
@@ -564,6 +568,42 @@ def find_source_media_item(project, timeline, source_path: str):
                 return clip
         pending.extend(folder.GetSubFolderList() or [])
     return None
+
+
+def import_source_media_item(project, source_path: str):
+    """Adds the recording at `source_path` to the Media Pool (into the folder that is open there) and returns its
+    item. Only for a recording find_source_media_item() did not find, so nothing is added twice. Raises
+    ResolveCutError, in plain words, if the file is gone or Resolve will not take it."""
+    path = os.path.normpath(os.path.abspath(source_path))
+    name = os.path.basename(path)
+    if not os.path.isfile(path):
+        raise ResolveCutError(
+            f"\"{name}\" is no longer at {path}, so it could not be added to the Media Pool. Upload the recording again."
+        )
+    try:
+        added = [clip for clip in (project.GetMediaPool().ImportMedia([path]) or []) if clip is not None]
+    except Exception as exc:  # noqa: BLE001 - whatever Resolve raised, said in the message
+        raise ResolveCutError(f"Resolve could not add \"{name}\" to the Media Pool: {exc}") from exc
+    item = next((clip for clip in added if _same_file(clip.GetClipProperty("File Path") or "", path)), None)
+    if item is None and len(added) == 1:
+        item = added[0]                              # what Resolve made from that one path, however it spells it
+    if item is None:
+        raise ResolveCutError(
+            f"Resolve would not add \"{name}\" to the Media Pool. Check that Resolve can open the file -- an MKV may "
+            "need turning into an MP4 first (in OBS: File > Remux Recordings)."
+        )
+    return item
+
+
+def _frame_rate_mismatch(item, timeline) -> Optional[Tuple[float, float]]:
+    """(recording fps, timeline fps) when the new timeline does not run at the recording's rate -- which happens in a
+    project set up for another rate. None if they match or either can't be read."""
+    try:
+        recording = float(item.GetClipProperty("FPS"))
+        built = float(timeline.GetSetting("timelineFrameRate"))
+    except Exception:  # noqa: BLE001 - only used for a warning
+        return None
+    return (recording, built) if recording > 0 and built > 0 and abs(recording - built) > 0.05 else None
 
 
 QUIET_CLIP_COLOUR = "Orange"       # one of Resolve's clip colours: the quiet pieces of a split-only timeline
@@ -598,18 +638,17 @@ def create_cut_timeline(
     every piece of the recording in order, with `highlight` marking the quiet ones to colour for deleting by hand.
 
     `segments` are inclusive (first_frame, last_frame) pairs of source-clip frames, in order. The user's
-    existing timeline is never touched -- the cut is a separate timeline beside it, so a bad cut costs
-    nothing. Picture and sound come along together. Afterwards the new timeline is re-read and the
-    result says how many clips/frames are really there.
+    existing timeline (`timeline`, None if there is none) is never touched -- the cut is a separate timeline beside
+    it, so a bad cut costs nothing. A recording that is not in Resolve yet is added to the Media Pool first.
+    Picture and sound come along together. Afterwards the new timeline is re-read and the result says how many
+    clips/frames are really there.
     """
     if not segments:
         raise ResolveCutError("There is nothing to keep -- every cut was switched off or the plan is empty.")
     item = find_source_media_item(project, timeline, source_path)
-    if item is None:
-        raise ResolveCutError(
-            f"Could not find \"{os.path.basename(source_path)}\" in DaVinci Resolve. Add the recording to the "
-            "Media Pool (or to the timeline) first, then try again."
-        )
+    added = item is None
+    if added:
+        item = import_source_media_item(project, source_path)
 
     # Never ask for frames past the end of the clip Resolve actually holds.
     segments = list(segments)
@@ -662,6 +701,7 @@ def create_cut_timeline(
 
     result = CutTimelineResult(
         used_name, expected_clips=len(segments), expected_frames=expected_frames, timeline=new_timeline,
+        added_to_media_pool=added, frame_rates=_frame_rate_mismatch(item, new_timeline),
     )
     if flags is not None:
         result.quiet_pieces = sum(1 for flag in flags if flag)

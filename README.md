@@ -10,7 +10,7 @@
 ![OpenCV](https://img.shields.io/badge/OpenCV-computer%20vision-5C3EE8?logo=opencv&logoColor=white)
 ![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter-1f6feb)
 ![DaVinci Resolve](https://img.shields.io/badge/DaVinci%20Resolve-scripting%20API-233A51)
-![Tests](https://img.shields.io/badge/tests-510%20unittest-brightgreen)
+![Tests](https://img.shields.io/badge/tests-520%20unittest-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 </div>
@@ -31,7 +31,8 @@ internet needed after installing the dependencies.
   Resolve's scripting API, and writes CSV/TXT/JSON result files.
 - **Dead-air cutting** (the EDITING tab): finds the long gaps between kills and either splits a Resolve timeline there
   like Ctrl+B (quiet pieces coloured, you delete them) or builds a shorter timeline without them and can render it
-  to a video file, choosing each cut where the camera is doing the same thing on both sides (phase-correlation camera motion
+  to a video file (adding the recording to Resolve's Media Pool itself if it isn't there), choosing each cut where the
+  camera is doing the same thing on both sides (phase-correlation camera motion
   plus a look-alike check), so the join reads as one continuous move.
 - **Desktop UI** in CustomTkinter: four tabs (UPLOAD, BOOKMARKING, EDITING, SETTINGS) with drag-and-drop, a
   BOOKMARKING page of three one-row steps (start, kills found, send to Resolve) with every setting beside them -- each
@@ -40,7 +41,7 @@ internet needed after installing the dependencies.
   A SKULL SETUP drop-down on BOOKMARKING teaches it the skull in two steps -- add skull images, then upload a
   screenshot and drag the search box on it (the skull's real on-screen size is measured from the same screenshot).
 - **Robust by design**: atomic saves, tolerance of damaged settings files and full disks, and a
-  510-test `unittest` suite that drives the real window against a fake Resolve timeline.
+  520-test `unittest` suite that drives the real window against a fake Resolve timeline.
 
 | Bookmarking finished | Reviewing the markers |
 |---|---|
@@ -91,7 +92,7 @@ threshold is never lowered to make something "work".
 
 ## Tests
 
-A 510-test standard-library `unittest` suite covers settings and persistence (including full-disk and
+A 520-test standard-library `unittest` suite covers settings and persistence (including full-disk and
 damaged-file cases), calibration storage, the detectors, the whole scan loop on generated clips, and the real
 window end to end against a fake DaVinci Resolve timeline:
 

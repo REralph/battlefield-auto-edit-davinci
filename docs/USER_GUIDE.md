@@ -246,8 +246,11 @@ kill ........ long quiet gap ........ kill
    together, via Resolve's own `CreateTimelineFromClips`; older Resolve builds use `CreateEmptyTimeline` +
    `AppendToTimeline`). The new timeline is **re-read afterwards** and the result says how many clips and how long it
    really is. **SAVE CUT LIST** writes `cut_list.csv` and `cut_plan.json` (what was removed, the kept frame ranges)
-   beside the other result files, so the edit can also be rebuilt by hand. The recording must already be in Resolve's
-   Media Pool (or on the timeline) so it can be found.
+   beside the other result files, so the edit can also be rebuilt by hand. Resolve needs a project open, nothing more:
+   if the recording is not in the Media Pool (or on the timeline) yet, **it is added to the Media Pool for you** and the
+   result says so. If Resolve will not take the file (an MKV on some set-ups), remux it to MP4 (OBS: *File > Remux
+   Recordings*) and upload that. Should the new timeline run at a different frame rate from the recording (a project set
+   up for another rate), the result warns you.
 5. **RENDER VIDEO FILE** (CUT AND DELETE only -- a split timeline is just the whole recording) renders the cut to a video file through Resolve's own render queue, so picture and sound come
    out exactly as in the timeline. It builds the cut timeline first if it hasn't been built yet (or if you've changed
    the cuts since), reuses it if it's still right, and saves into the folder shown in *Save the video in* (by default

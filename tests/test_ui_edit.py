@@ -509,13 +509,33 @@ class CreatingTheEdit(EditPageCase):
         self.assertIn("does not appear to be running", self.page.result_label.cget("text"))
         self.assertEqual(self.pool.calls, [])
 
-    def test_a_recording_missing_from_resolve_is_explained(self):
+    def test_a_recording_missing_from_resolve_is_added_and_the_outcome_says_so(self):
         self.load()
         self.find()
         self.pool.root.clips = []
         self.page._on_create()
+        self.wait_for(lambda: "TIMELINE CREATED" in self.page.result_label.cget("text"), 20, "the timeline")
+        self.assertIn("added to the Media Pool", self.page.result_label.cget("text"))
+        self.assertEqual(self.pool.imports, [[os.path.normpath(self.video)]])
+        self.assertIn("it is added for you", self.page.create_note.cget("text"))
+
+    def test_nothing_is_added_or_mentioned_when_resolve_already_has_the_recording(self):
+        self.load()
+        self.find()
+        self.page._on_create()
+        self.wait_for(lambda: "TIMELINE CREATED" in self.page.result_label.cget("text"), 20, "the timeline")
+        self.assertNotIn("added to the Media Pool", self.page.result_label.cget("text"))
+        self.assertEqual(self.pool.imports, [])
+
+    def test_a_recording_resolve_will_not_take_is_explained(self):
+        self.load()
+        self.find()
+        self.pool.root.clips = []
+        self.pool.import_mode = "refuses"
+        self.page._on_create()
         self.wait_for(lambda: "Could not create" in self.page.result_label.cget("text"), 20, "the failure message")
-        self.assertIn("Media Pool", self.page.result_label.cget("text"))
+        self.assertIn("would not add", self.page.result_label.cget("text"))
+        self.assertEqual(self.pool.calls, [])
 
     def test_a_second_create_while_one_runs_is_ignored(self):
         self.load()
@@ -643,6 +663,18 @@ class RenderingTheVideo(EditPageCase):
         self.assertFalse(self.page.cancel_render_btn.winfo_ismapped())
         self.assertFalse(self.page.render_progress.winfo_ismapped())
         self.assertEqual(str(self.page.render_btn.cget("state")), "normal", "can render again")
+
+    def test_rendering_adds_a_missing_recording_and_says_so_under_the_video(self):
+        self.load()
+        self.find()
+        self.pool.root.clips = []
+        self.render()
+        text = self.page.result_label.cget("text")
+        self.assertIn("VIDEO RENDERED", text)
+        self.assertIn("added to the Media Pool", text)
+        self.render()                                         # the timeline is reused: nothing new to report
+        self.assertNotIn("added to the Media Pool", self.page.result_label.cget("text"))
+        self.assertEqual(len(self.pool.imports), 1)
 
     def test_an_already_built_cut_timeline_is_reused_not_built_twice(self):
         self.load()
