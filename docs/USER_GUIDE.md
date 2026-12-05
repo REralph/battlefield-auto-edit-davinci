@@ -205,21 +205,33 @@ ranges).
 Needs a loaded video whose kills have been found (press START BOOKMARKING on the BOOKMARKING tab first). Nothing is changed in place: your
 recording and your Resolve timeline are never touched -- the result is a **new timeline** beside the old one.
 
+**The quiet pieces** switch (in CREATE THE EDIT) decides what that new timeline is:
+
+* **ONLY CUT** (the default) -- your whole recording, split at every cut like pressing **Ctrl+B** there, with the quiet
+  pieces coloured **orange**. Nothing is removed: you delete the ones you want in Resolve (right-click > Ripple Delete
+  closes the gap). Resolve's scripting cannot press Ctrl+B on your own timeline, which is why it builds a new one.
+* **CUT AND DELETE** -- the quiet pieces are left out for you.
+
+Every number has an **eye** button: click it for a very simple explanation, worked out from the numbers as you type
+them, of how it will cut.
+
 ```
 kill ........ long quiet gap ........ kill
 [kill][a little after] ✂   ✂ [a little before][kill]
 ```
 
-1. **FIND DEAD AIR** looks at the gaps between consecutive kills (a kill "ends" when its skull leaves the kill feed).
-   Every gap at least *Cut gaps longer than* seconds long is cut, except *Keep after each kill* seconds after the
-   first kill and *Keep before the next kill* seconds before the next one. Optionally the footage before the first
-   kill and after the last one is trimmed too. (Defaults: 20 s, 3 s, 4 s, both ends trimmed. They're remembered.)
+1. **FIND DEAD AIR** looks at consecutive kills. Two kills whose bookmarks are *Cut when kills are further apart than*
+   seconds apart **or less are never cut apart** (the whole stretch stays). Further apart, the middle is cut, except
+   *Keep after each kill* seconds after the first kill (it "ends" when its skull leaves the kill feed) and *Keep before
+   the next kill* seconds before the next one. Optionally the footage before the first kill and after the last one is
+   trimmed too. (Defaults: 15 s, 3 s, 4 s, both ends trimmed. They're remembered.)
 2. **The join is chosen, not guessed.** Cutting out the middle of a gap leaves two pieces that butt together. If the
    camera is swinging left at the end of the first piece and the second starts with a still view (or a turn to the
    right) the cut jumps. So the app measures the camera motion in the footage around each gap -- the picture's slide
    between frames, taken from the middle of the screen so the HUD, minimap and your weapon don't count -- and picks
    the pair of moments where the camera is doing **the same thing** (turning left → turning left, standing still →
-   standing still, ...), preferring moments that also look alike. *Look for a matching moment within* is how far a cut
+   standing still, ...), preferring a cut in the **middle of a turn** -- the first half of a left swing before the join
+   and the second half after it, so it reads as one movement -- and moments that also look alike. *Look for a matching moment within* is how far a cut
    may slide into the quiet stretch to find one; if the first search finds no convincing match it looks wider once (up
    to three times as far) before settling. Fades, death screens and other near-black frames are never used as a join.
 3. **Review it.** Each cut is a row: tick it off to keep that footage, click it to see the last frame kept next to the
@@ -228,13 +240,15 @@ kill ........ long quiet gap ........ kill
    means no better pair of moments existed nearby -- untick it, or widen the search and press FIND DEAD AIR again.
    When you are happy, press **ACCEPT THESE CUTS**. Nothing is built or rendered until you do, and changing a cut or
    searching again takes the acceptance back, so what gets built is always exactly what you reviewed.
-4. Once accepted, **CREATE CUT TIMELINE IN RESOLVE** builds `BF5 cut - <video name>` from the kept stretches (picture and sound
+4. Once accepted, **CREATE SPLIT TIMELINE IN RESOLVE** (ONLY CUT) builds `BF5 split - <video name>`, every piece of the
+   recording in order with the quiet ones orange; **CREATE CUT TIMELINE IN RESOLVE** (CUT AND DELETE) builds
+   `BF5 cut - <video name>` from the kept stretches only (picture and sound
    together, via Resolve's own `CreateTimelineFromClips`; older Resolve builds use `CreateEmptyTimeline` +
    `AppendToTimeline`). The new timeline is **re-read afterwards** and the result says how many clips and how long it
    really is. **SAVE CUT LIST** writes `cut_list.csv` and `cut_plan.json` (what was removed, the kept frame ranges)
    beside the other result files, so the edit can also be rebuilt by hand. The recording must already be in Resolve's
    Media Pool (or on the timeline) so it can be found.
-5. **RENDER VIDEO FILE** renders the cut to a video file through Resolve's own render queue, so picture and sound come
+5. **RENDER VIDEO FILE** (CUT AND DELETE only -- a split timeline is just the whole recording) renders the cut to a video file through Resolve's own render queue, so picture and sound come
    out exactly as in the timeline. It builds the cut timeline first if it hasn't been built yet (or if you've changed
    the cuts since), reuses it if it's still right, and saves into the folder shown in *Save the video in* (by default
    the video's `..._BF5AutoMarker_Output` folder; BROWSE picks another). The file is **MP4 / H.264 at high quality**

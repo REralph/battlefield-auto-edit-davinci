@@ -35,6 +35,10 @@ MARKER_NAME_MAX_LENGTH = 60
 EDIT_MIN_GAP_RANGE = (5.0, 3600.0)
 EDIT_KEEP_RANGE = (0.0, 120.0)
 EDIT_SEARCH_RANGE = (0.0, 20.0)
+# EDIT page: what happens to the quiet pieces. "cut_only" splits the timeline there (the user deletes them);
+# "delete" builds the timeline without them.
+EDIT_MODES = ("cut_only", "delete")
+EDIT_RULES_VERSION = 2    # 2: "cut gaps longer than" is measured bookmark to bookmark, and starts at 15 s
 
 
 @dataclass
@@ -59,12 +63,14 @@ class AppConfig:
     marker_color: str = "Red"
 
     # --- EDIT: cutting dead air out between kills (video/dead_air.py) ---
-    edit_min_gap_seconds: float = 20.0        # only gaps at least this long (kill to next kill) are cut
+    edit_min_gap_seconds: float = 15.0        # kills (bookmarks) this close together or closer are never cut apart
     edit_keep_after_seconds: float = 3.0      # always keep this much after a kill
     edit_keep_before_seconds: float = 4.0     # always keep this much before the next kill
     edit_search_seconds: float = 6.0          # how far a cut may slide to find a matching moment
     edit_trim_start: bool = True              # also drop the footage before the first kill
     edit_trim_end: bool = True                # ... and after the last kill
+    edit_mode: str = "cut_only"               # EDIT_MODES: split only (you delete the pieces) / cut and delete
+    edit_rules_version: int = EDIT_RULES_VERSION
 
     # --- App/onboarding ---
     developer_mode: bool = False
@@ -108,12 +114,20 @@ class AppConfig:
         merged["marker_name"] = name or defaults.marker_name
         if merged["marker_color"] not in MARKER_COLORS:
             merged["marker_color"] = defaults.marker_color
+        if merged["edit_mode"] not in EDIT_MODES:
+            merged["edit_mode"] = defaults.edit_mode
+        merged["edit_rules_version"] = EDIT_RULES_VERSION
         return AppConfig(**merged)
 
 
 def load_config(path: str = None) -> AppConfig:
     """Load config.json, falling back to defaults if it's missing or corrupted."""
-    return AppConfig.from_dict(read_json_dict(path or CONFIG_PATH))
+    data = read_json_dict(path or CONFIG_PATH)
+    if isinstance(data, dict) and "edit_rules_version" not in data:
+        # Written before the cut rule changed: its "cut gaps longer than" meant something else (end of one kill to
+        # the start of the next), so it starts again at the new rule's 15 s. Every other setting is kept.
+        data = {key: value for key, value in data.items() if key != "edit_min_gap_seconds"}
+    return AppConfig.from_dict(data)
 
 
 def save_config(config: AppConfig, path: str = None) -> None:

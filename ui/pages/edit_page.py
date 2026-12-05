@@ -39,12 +39,18 @@ from resolve.resolve_controller import (
     ResolveConnectionError, ResolveCutError, ResolveRenderError, create_cut_timeline, find_timeline_by_name,
     get_current_project, get_current_timeline, get_resolve, render_timeline_to_file,
 )
-from ui.dialogs import InfoIcon
+from ui.help_mark import EyeMark
 from video.dead_air import (
-    Cut, CutPlan, CutSettings, plan_cuts, read_seam_frames, write_cut_list,
+    MIN_REMOVED_SECONDS, Cut, CutPlan, CutSettings, plan_cuts, read_seam_frames, write_cut_list,
 )
 from video.video_probe import extract_frame
 
+MODE_LABELS = {"cut_only": "ONLY CUT", "delete": "CUT AND DELETE"}
+EXPLAIN_MODE = (
+    "ONLY CUT: DaVinci Resolve gets a copy of your recording split at every cut, like pressing Ctrl+B there, with the "
+    "quiet pieces coloured orange. Nothing is taken out -- you delete the ones you want (right-click > Ripple Delete "
+    "closes the gap). CUT AND DELETE: the quiet pieces are left out for you."
+)
 STILL_WIDTH = 320
 STILL_HEIGHT = 180
 PLAY_FRAME_MS = 33
@@ -144,43 +150,86 @@ class EditPage(ctk.CTkFrame):
         devtools.section_label(card, self.app, self.colors, ref_id, "EDIT", anchor=heading)
         return card
 
-    def _number_row(self, card, label: str, unit: str, ref_id: str, info: str, initial: float) -> tk.StringVar:
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=20, pady=3)
+    def _number_row(self, card, label: str, unit: str, ref_id: str, explain, initial: float) -> tk.StringVar:
+        holder = ctk.CTkFrame(card, fg_color="transparent", height=0)      # the eye opens its words under the row
+        holder.pack(fill="x", padx=20, pady=3)
+        row = ctk.CTkFrame(holder, fg_color="transparent")
+        row.pack(fill="x")
         ctk.CTkLabel(row, text=label, width=230, anchor="w", text_color=self.colors["text_primary"]).pack(side="left")
         var = tk.StringVar(value=f"{initial:g}")
         entry = ctk.CTkEntry(row, textvariable=var, width=80, justify="center")
         entry.pack(side="left")
         ctk.CTkLabel(row, text=unit, text_color=self.colors["text_secondary"]).pack(side="left", padx=(8, 0))
-        InfoIcon(row, self.colors, label, info).pack(side="left", padx=(8, 0))
+        eye = EyeMark(row, self.colors, explain, holder, wraplength=760)
+        eye.pack(side="left", padx=(10, 0))
+        self.eye_marks.append(eye)
+        var.trace_add("write", lambda *_: self._refresh_eyes())
         devtools.field_label(row, self.app, self.colors, ref_id, lambda: var.get(), anchor=entry, side="inside")
         return var
+
+    # ---- what each number does, in very simple words, using the numbers as typed ----
+    def _refresh_eyes(self) -> None:
+        for eye in self.eye_marks:
+            if eye.is_open:
+                eye.refresh_text()
+
+    @staticmethod
+    def _typed(var) -> Optional[float]:
+        try:
+            value = float(var.get().strip())
+        except ValueError:
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+
+    def _explain_min_gap(self) -> str:
+        gap, after, before = (self._typed(v) for v in (self.min_gap_var, self.keep_after_var, self.keep_before_var))
+        if gap is None:
+            return "Type a number of seconds."
+        text = (f"Two kills {gap:g} seconds apart or less: nothing is cut, you keep it all. "
+                f"More than {gap:g} seconds apart: the quiet part in the middle gets cut.")
+        if after is not None and before is not None and after + before + MIN_REMOVED_SECONDS > gap:
+            text += (f" But you also keep {after:g} s after a kill and {before:g} s before the next one, so two kills really "
+                     f"have to be more than about {after + before + MIN_REMOVED_SECONDS:.0f} seconds apart before anything is cut.")
+        return text
+
+    def _explain_keep_after(self) -> str:
+        value = self._typed(self.keep_after_var)
+        if value is None:
+            return "Type a number of seconds."
+        return f"After a kill, the next {value:g} seconds stay in. A cut can only start after that."
+
+    def _explain_keep_before(self) -> str:
+        value = self._typed(self.keep_before_var)
+        if value is None:
+            return "Type a number of seconds."
+        return f"The {value:g} seconds before the next kill stay in, so you see it coming. A cut always ends before that."
+
+    def _explain_search(self) -> str:
+        value = self._typed(self.search_var)
+        if value is None:
+            return "Type a number of seconds."
+        if value == 0:
+            return "0: the cut is made exactly at the times above. It does not look for a turn."
+        return (f"Each cut may move up to {value:g} seconds further into the quiet part, looking for a moment where you are "
+                "turning the same way on both sides -- best in the middle of a turn. Delete the quiet piece and the two "
+                "halves of the turn join up, so it looks like one movement. If nothing matches well, it looks a bit further.")
 
     def _build_settings_card(self) -> None:
         colors, config = self.colors, self.app.config
         card = self._card("DEAD AIR", "DEAD_AIR_SETTINGS")
+        self.eye_marks: List[EyeMark] = []
         self.min_gap_var = self._number_row(
-            card, "Cut gaps longer than", "seconds", "EDIT_MIN_GAP",
-            "Only a stretch with no kill in it that is at least this long (from the end of one kill to the "
-            "start of the next) is cut. Shorter quiet moments are left alone.",
-            config.edit_min_gap_seconds,
+            card, "Cut when kills are further apart than", "seconds", "EDIT_MIN_GAP",
+            self._explain_min_gap, config.edit_min_gap_seconds,
         )
         self.keep_after_var = self._number_row(
-            card, "Keep after each kill", "seconds", "EDIT_KEEP_AFTER",
-            "Footage kept straight after a kill ends, before the cut can happen.",
-            config.edit_keep_after_seconds,
+            card, "Keep after each kill", "seconds", "EDIT_KEEP_AFTER", self._explain_keep_after, config.edit_keep_after_seconds,
         )
         self.keep_before_var = self._number_row(
-            card, "Keep before the next kill", "seconds", "EDIT_KEEP_BEFORE",
-            "Footage kept leading up to the next kill, after the cut.",
-            config.edit_keep_before_seconds,
+            card, "Keep before the next kill", "seconds", "EDIT_KEEP_BEFORE", self._explain_keep_before, config.edit_keep_before_seconds,
         )
         self.search_var = self._number_row(
-            card, "Look for a matching moment within", "seconds", "EDIT_SEARCH",
-            "A cut may slide this far into the quiet stretch to find two moments where the camera is moving the "
-            "same way (turning left on both sides, or standing still on both). A longer search finds better "
-            "joins but keeps a little more footage. 0 cuts exactly at the kept margins with no matching.",
-            config.edit_search_seconds,
+            card, "Look for a matching moment within", "seconds", "EDIT_SEARCH", self._explain_search, config.edit_search_seconds,
         )
 
         checks = ctk.CTkFrame(card, fg_color="transparent")
@@ -261,12 +310,27 @@ class EditPage(ctk.CTkFrame):
     def _build_create_card(self) -> None:
         colors = self.colors
         card = self._card("CREATE THE EDIT", "CREATE_EDIT")
-        ctk.CTkLabel(
-            card, text="Your timeline and your recording are never changed. The cut is built as a separate, new "
-            "timeline in DaVinci Resolve (picture and sound together); RENDER VIDEO FILE then renders it to a video "
-            "file through Resolve (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above.", text_color=colors["text_secondary"],
-            font=("Segoe UI", 11), wraplength=900, justify="left", anchor="w",
-        ).pack(fill="x", padx=20)
+        mode_holder = ctk.CTkFrame(card, fg_color="transparent", height=0)
+        mode_holder.pack(fill="x", padx=20, pady=(0, 6))
+        mode_row = ctk.CTkFrame(mode_holder, fg_color="transparent")
+        mode_row.pack(fill="x")
+        ctk.CTkLabel(mode_row, text="The quiet pieces", width=130, anchor="w", text_color=colors["text_primary"]).pack(side="left")
+        self.mode_buttons = ctk.CTkSegmentedButton(
+            mode_row, values=list(MODE_LABELS.values()), command=self._on_mode_changed, height=34, font=("Segoe UI", 12, "bold"),
+            selected_color=colors["accent"], selected_hover_color=colors["accent_hover"],
+            unselected_color=colors["panel_alt"], unselected_hover_color=colors["border"], text_color=colors["text_primary"],
+        )
+        self.mode_buttons.pack(side="left")
+        self.mode_buttons.set(MODE_LABELS[self.app.config.edit_mode])
+        self.mode_eye = EyeMark(mode_row, colors, EXPLAIN_MODE, mode_holder, wraplength=760)
+        self.mode_eye.pack(side="left", padx=(10, 0))
+        devtools.field_label(
+            mode_row, self.app, colors, "EDIT_MODE", lambda: self.mode_buttons.get(), anchor=self.mode_buttons, side="right",
+        )
+        self.create_note = ctk.CTkLabel(
+            card, text="", text_color=colors["text_secondary"], font=("Segoe UI", 11), wraplength=900, justify="left", anchor="w",
+        )
+        self.create_note.pack(fill="x", padx=20)
 
         folder_row = ctk.CTkFrame(card, fg_color="transparent")
         folder_row.pack(fill="x", padx=20, pady=(10, 0))
@@ -322,6 +386,37 @@ class EditPage(ctk.CTkFrame):
             text_color=colors["text_primary"], height=30, width=140, command=self._on_show_folder,
         )
         self._rendered_path = None
+        self._apply_mode()
+
+    # ------------------------------------------------------------------
+    # ONLY CUT / CUT AND DELETE
+    # ------------------------------------------------------------------
+    def _cut_only(self) -> bool:
+        return self.app.config.edit_mode == "cut_only"
+
+    def _on_mode_changed(self, label: str) -> None:
+        self.app.config.edit_mode = next(key for key, text in MODE_LABELS.items() if text == label)
+        try:
+            save_config(self.app.config)
+        except OSError:
+            pass                                       # only a preference; it simply isn't remembered
+        self._apply_mode()
+        self.result_label.configure(text="")
+        self._update_summary()
+        self._refresh_state()
+
+    def _apply_mode(self) -> None:
+        cut_only = self._cut_only()
+        self.mode_buttons.set(MODE_LABELS[self.app.config.edit_mode])
+        self.create_btn.configure(text="CREATE SPLIT TIMELINE IN RESOLVE" if cut_only else "CREATE CUT TIMELINE IN RESOLVE")
+        self.create_note.configure(text=(
+            "Your timeline and your recording are never changed. A new timeline is made from your whole recording, split "
+            "at every cut (like Ctrl+B) with the quiet pieces coloured orange, for you to delete. Unlocks once you accept "
+            "the cuts above." if cut_only else
+            "Your timeline and your recording are never changed. The cut is built as a separate, new timeline in DaVinci "
+            "Resolve (picture and sound together) without the quiet pieces; RENDER VIDEO FILE then renders it to a video "
+            "file through Resolve (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above."
+        ))
 
     # ------------------------------------------------------------------
     # State
@@ -373,7 +468,7 @@ class EditPage(ctk.CTkFrame):
         idle = not self._creating and not self._rendering
         accepted = ready and self._accepted
         self.create_btn.configure(state="normal" if accepted and idle else "disabled")
-        self.render_btn.configure(state="normal" if accepted and idle else "disabled")
+        self.render_btn.configure(state="normal" if accepted and idle and not self._cut_only() else "disabled")
         self.accept_btn.configure(state="normal" if ready and not self._accepted and idle else "disabled")
         if not ready:
             self.accept_label.configure(text="")
@@ -589,6 +684,13 @@ class EditPage(ctk.CTkFrame):
             return
         removed, original, new = plan.removed_seconds, plan.original_seconds, plan.new_seconds
         percent = round(100 * removed / original) if original else 0
+        if self._cut_only():
+            quiet = sum(1 for _a, _b, is_quiet in plan.split_segments() if is_quiet)
+            self.summary_label.configure(
+                text=f"{len(active)} cut(s)  ·  {quiet} quiet piece(s) split off for you to delete ({clock(removed)})  ·  "
+                f"delete them all and it is {clock(new)} long ({percent}% shorter)"
+            )
+            return
         self.summary_label.configure(
             text=f"{len(active)} cut(s)  ·  removing {clock(removed)} of {clock(original)}  →  new length "
             f"{clock(new)}  ({percent}% shorter)"
@@ -713,22 +815,29 @@ class EditPage(ctk.CTkFrame):
     def _on_create(self) -> None:
         if self._creating or self._rendering or not self._plan_is_current() or not self._accepted:
             return
-        segments = self.plan.keep_segments()
+        stem = os.path.splitext(os.path.basename(self.plan.video_path))[0]
+        if self._cut_only():
+            pieces = self.plan.split_segments()
+            segments, highlight = [(a, b) for a, b, _q in pieces], [quiet for _a, _b, quiet in pieces]
+            name, working = f"BF5 split - {stem}", "Creating the split timeline in DaVinci Resolve..."
+        else:
+            segments, highlight = self.plan.keep_segments(), None
+            name, working = f"BF5 cut - {stem}", "Creating the cut timeline in DaVinci Resolve..."
         if not segments:
             return
         self._creating = True
         self.create_btn.configure(state="disabled")
-        self.result_label.configure(text="Creating the cut timeline in DaVinci Resolve...", text_color=self.colors["accent"])
-        stem = os.path.splitext(os.path.basename(self.plan.video_path))[0]
-        self._spawn(self._create_worker, self.plan.video_path, segments, f"BF5 cut - {stem}")
+        self.result_label.configure(text=working, text_color=self.colors["accent"])
+        self._spawn(self._create_worker, self.plan.video_path, segments, name, highlight)
 
-    def _create_worker(self, video_path: str, segments: List[tuple], name: str) -> None:
+    def _create_worker(self, video_path: str, segments: List[tuple], name: str, highlight=None) -> None:
         try:
             resolve = get_resolve()
             project = get_current_project(resolve)
             timeline = get_current_timeline(project)
-            result = create_cut_timeline(project, timeline, video_path, segments, name)
-            self.app.post_to_main(lambda: self._on_create_done(result, None, segments))
+            result = create_cut_timeline(project, timeline, video_path, segments, name, highlight=highlight)
+            built = None if highlight is not None else segments       # a split timeline is not one to render
+            self.app.post_to_main(lambda: self._on_create_done(result, None, built, split=highlight is not None))
         except (ResolveConnectionError, ResolveCutError) as exc:
             message = str(exc)
             self.app.post_to_main(lambda: self._on_create_done(None, message))
@@ -736,7 +845,7 @@ class EditPage(ctk.CTkFrame):
             message = f"Unexpected error while talking to Resolve: {exc}"
             self.app.post_to_main(lambda: self._on_create_done(None, message))
 
-    def _on_create_done(self, result, error: Optional[str], segments=None) -> None:
+    def _on_create_done(self, result, error: Optional[str], segments=None, split: bool = False) -> None:
         self._creating = False
         colors = self.colors
         if error is None and segments:
@@ -745,6 +854,14 @@ class EditPage(ctk.CTkFrame):
         if error is not None:
             app_log.error(f"EDIT: could not create the timeline: {error}")
             self.result_label.configure(text=f"Could not create the timeline: {error}", text_color=colors["danger"])
+        elif split and (result.verified or result.off_by_about_one_frame_per_clip):
+            app_log.event("edit.split", pieces=result.placed_clips, quiet=result.quiet_pieces, coloured=result.coloured)
+            text = (f"✓ SPLIT TIMELINE CREATED — \"{result.timeline_name}\": your whole recording in {result.placed_clips} pieces. "
+                    f"The {result.quiet_pieces} quiet one(s) are coloured orange -- delete the ones you do not want "
+                    "(right-click > Ripple Delete closes the gap).")
+            if result.coloured < result.quiet_pieces:
+                text += (f" Resolve would not colour {result.quiet_pieces - result.coloured} of them: SAVE CUT LIST gives their times.")
+            self.result_label.configure(text=text, text_color=colors["success"])
         elif result.verified:
             app_log.event("edit.create", clips=result.placed_clips, ok=True)
             self.result_label.configure(
@@ -811,7 +928,7 @@ class EditPage(ctk.CTkFrame):
             self.render_dir_var.set(os.path.normpath(chosen))
 
     def _on_render(self) -> None:
-        if self._creating or self._rendering or not self._plan_is_current() or not self._accepted:
+        if self._creating or self._rendering or not self._plan_is_current() or not self._accepted or self._cut_only():
             return
         segments = self.plan.keep_segments()
         if not segments or not self.plan.active_cuts:

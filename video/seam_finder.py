@@ -16,6 +16,9 @@ the camera is doing the SAME thing, so the footage reads as one continuous move:
   The velocity going OUT of the first piece must match the velocity going INTO the second.
 * **Overall look** (a smaller signal). A tiny thumbnail of each frame is compared so the cut doesn't
   jump from a bright sky to a dark corridor if an equally good-motion pair that looks alike exists.
+* **A preference for cutting in the middle of a turn**: when the camera is swinging the same way on both
+  sides, the two halves of the turn meet at the join and it reads as one movement -- better than joining two
+  still moments.
 * **A mild preference for removing more** so the cut doesn't slide further than it needs to.
 
 Everything here works on frame indices (the video's own frame grid) and never writes anything.
@@ -41,6 +44,8 @@ TARGET_SAMPLE_HZ = 15.0           # frames per second actually examined (every 4
 MIN_RESPONSE = 0.04               # a phase-correlation peak weaker than this is treated as "no motion known"
 STEADY_SPEED = 0.06               # picture slides < this many frame-widths/second  =  "steady"
 FLIP_PENALTY = 2.0                # extra cost for pairing opposite turn directions
+TURN_SPEED = 2 * STEADY_SPEED     # a sideways swing at least this fast on both sides counts as "mid-turn" ...
+TURN_BONUS = 0.8                  # ... and such a pair is preferred over an equally good still-to-still join
 APPEARANCE_WEIGHT = 3.0
 TIME_WEIGHT = 0.02                # cost per second the seam slides away from the earliest/latest option
 MIN_BRIGHTNESS = 0.08             # a frame darker than this (a fade, a loading/death screen) is never a seam
@@ -238,7 +243,12 @@ def choose_seam(
     in_frames = in_track.frames[in_idx].astype(np.float64)
     fps_step = out_track.step_seconds / max(1, int(round(out_track.frames[1] - out_track.frames[0])))  # seconds per frame
     slide = ((out_frames - out_frames.min())[:, None] + (in_frames.max() - in_frames)[None, :]) * fps_step
-    total = motion + appearance + TIME_WEIGHT * slide
+    mid_turn = (
+        (vo[:, None, 0] * vi[None, :, 0] > 0)
+        & (np.abs(vo[:, None, 0]) >= TURN_SPEED) & (np.abs(vi[None, :, 0]) >= TURN_SPEED)
+        & (np.abs(vo[:, None, 0]) >= np.abs(vo[:, None, 1])) & (np.abs(vi[None, :, 0]) >= np.abs(vi[None, :, 1]))
+    )
+    total = motion + appearance + TIME_WEIGHT * slide - TURN_BONUS * mid_turn
 
     row, col = np.unravel_index(int(np.argmin(total)), total.shape)
     v_out = (float(vo[row, 0]), float(vo[row, 1]))

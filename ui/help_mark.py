@@ -3,11 +3,17 @@ ui/help_mark.py
 ---------------
 HelpMark: a small "!" beside a setting. Click it and a short explanation in plain words opens right underneath the
 setting; click it again to close. Nothing pops up -- the text is part of the page.
+
+EyeMark: the same, with an eye on the button, for "show me how this will cut": its words are worked out from the
+numbers as they are typed.
 """
 
 from __future__ import annotations
 
+from typing import Callable, Union
+
 import customtkinter as ctk
+from PIL import Image, ImageDraw
 
 
 class HelpMark(ctk.CTkButton):
@@ -36,3 +42,32 @@ class HelpMark(ctk.CTkButton):
         else:
             self.explanation.pack_forget()
         self.configure(fg_color=self.colors["accent"] if opened else self.colors["accent_dim"])
+
+
+def _eye_picture() -> ctk.CTkImage:
+    """A white eye, drawn (an emoji would not render reliably in Tk)."""
+    size = 128
+    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    top = [(8 + i, 64 - 34 * (1 - ((i - 56) / 56) ** 2)) for i in range(0, 113, 4)]
+    bottom = [(8 + i, 64 + 34 * (1 - ((i - 56) / 56) ** 2)) for i in range(112, -1, -4)]
+    draw.line(top + bottom + top[:1], fill=(235, 238, 242, 255), width=11, joint="curve")
+    draw.ellipse((44, 44, 84, 84), fill=(235, 238, 242, 255))
+    return ctk.CTkImage(light_image=image, dark_image=image, size=(17, 17))
+
+
+class EyeMark(HelpMark):
+    def __init__(self, parent, colors: dict, text: Union[str, Callable[[], str]], holder, wraplength: int = 640, **kwargs):
+        self._text_source = text
+        super().__init__(parent, colors, text if isinstance(text, str) else "", holder, wraplength=wraplength, **kwargs)
+        self._picture = _eye_picture()
+        self.configure(text="", image=self._picture, width=30)
+
+    def refresh_text(self) -> None:
+        if callable(self._text_source):
+            self.explanation.configure(text=self._text_source())
+
+    def set_open(self, opened: bool) -> None:
+        if opened:
+            self.refresh_text()
+        super().set_open(opened)

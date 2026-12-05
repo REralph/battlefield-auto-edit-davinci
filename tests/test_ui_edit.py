@@ -54,6 +54,7 @@ class EditPageCase(UiTestCase):
             patcher = mock.patch.object(edit_page, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.page._on_mode_changed("CUT AND DELETE")      # these tests are about building and rendering the cut edit
 
     def load(self, with_events=True):
         self.app.session.load_video(self.video)
@@ -119,6 +120,105 @@ class NavigationAndStates(EditPageCase):
         for widget in (self.page.find_btn, self.page.create_btn, self.page.save_list_btn, self.page.preview_label):
             right = widget.winfo_rootx() + widget.winfo_width()
             self.assertLessEqual(right, page_right, f"{widget} runs off the right edge")
+
+
+class OnlyCut(EditPageCase):
+    def setUp(self):
+        super().setUp()
+        self.page._on_mode_changed("ONLY CUT")
+
+    def test_the_switch_says_what_it_will_make_and_rendering_waits_for_cut_and_delete(self):
+        self.load()
+        self.find()
+        self.assertEqual(self.page.create_btn.cget("text"), "CREATE SPLIT TIMELINE IN RESOLVE")
+        self.assertIn("coloured orange", self.page.create_note.cget("text"))
+        self.assertIn("split off for you to delete", self.page.summary_label.cget("text"))
+        self.assertEqual(str(self.page.create_btn.cget("state")), "normal")
+        self.assertEqual(str(self.page.render_btn.cget("state")), "disabled", "a split timeline is just the whole recording")
+        self.page._on_render()
+        self.assertFalse(self.page._rendering)
+        self.page._on_mode_changed("CUT AND DELETE")
+        self.pump(0.1)
+        self.assertEqual(self.page.create_btn.cget("text"), "CREATE CUT TIMELINE IN RESOLVE")
+        self.assertEqual(str(self.page.render_btn.cget("state")), "normal")
+
+    def test_the_choice_is_remembered(self):
+        self.assertEqual(load_config().edit_mode, "cut_only")
+        self.page._on_mode_changed("CUT AND DELETE")
+        self.assertEqual(load_config().edit_mode, "delete")
+
+    def test_it_builds_the_whole_recording_split_at_each_cut_with_the_quiet_pieces_orange(self):
+        self.load()
+        self.find()
+        pieces = self.page.plan.split_segments()
+        self.page._on_create()
+        self.wait_for(lambda: not self.page._creating, 30, "the split timeline")
+        self.pump(0.2)
+        name, infos = next((call[1], call[2]) for call in self.pool.calls if call[0] == "from_clips")
+        self.assertTrue(name.startswith("BF5 split - "))
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(a, b) for a, b, _ in pieces])
+        self.assertEqual(infos[0]["startFrame"], 0)
+        self.assertEqual(infos[-1]["endFrame"], self.page.plan.frame_count - 1, "nothing is taken out")
+        built = self.pool.timelines[-1].GetItemListInTrack("video", 1)
+        self.assertEqual([item.colour for item in built], ["Orange" if quiet else None for _a, _b, quiet in pieces])
+        text = self.page.result_label.cget("text")
+        self.assertIn("SPLIT TIMELINE CREATED", text)
+        self.assertIn("coloured orange", text)
+        self.assertIsNone(self.page._built_segments, "a split timeline is never taken for a finished cut to render")
+        self.dialogs.show_error.assert_not_called()
+
+
+class TheEyes(EditPageCase):
+    def eye(self, index):
+        mark = self.page.eye_marks[index]
+        mark.invoke()
+        self.pump(0.1)
+        return mark
+
+    def test_every_number_and_the_switch_has_an_eye_that_explains_it_underneath(self):
+        self.load()
+        marks = list(self.page.eye_marks) + [self.page.mode_eye]
+        self.assertEqual(len(marks), 5)
+        for mark in marks:
+            self.assertFalse(mark.explanation.winfo_ismapped())
+            mark.invoke()
+            self.pump(0.1)
+            self.assertTrue(mark.explanation.winfo_ismapped())
+            self.assertGreater(mark.explanation.winfo_rooty(), mark.winfo_rooty())
+            mark.invoke()
+            self.pump(0.1)
+            self.assertFalse(mark.explanation.winfo_ismapped())
+        self.dialogs.show_info.assert_not_called()
+
+    def test_the_words_use_the_numbers_as_they_are_typed(self):
+        self.load()
+        self.page.min_gap_var.set("15")
+        self.page.keep_after_var.set("2")
+        self.page.keep_before_var.set("3")
+        mark = self.eye(0)
+        self.assertIn("15 seconds apart or less: nothing is cut", mark.explanation.cget("text"))
+        self.assertNotIn("really", mark.explanation.cget("text"))
+        self.page.min_gap_var.set("30")
+        self.assertIn("30 seconds apart or less", mark.explanation.cget("text"), "updates while it is open")
+        self.assertIn("After a kill, the next 2 seconds stay in", self.eye(1).explanation.cget("text"))
+        self.assertIn("The 3 seconds before the next kill stay in", self.eye(2).explanation.cget("text"))
+
+    def test_it_warns_when_the_kept_seconds_swallow_the_gap(self):
+        self.load()
+        self.page.min_gap_var.set("15")
+        self.page.keep_after_var.set("8")
+        self.page.keep_before_var.set("13")
+        self.assertIn("more than about 23 seconds apart", self.eye(0).explanation.cget("text"))
+
+    def test_the_search_eye_explains_the_turn_and_zero(self):
+        self.load()
+        self.page.search_var.set("6")
+        mark = self.eye(3)
+        self.assertIn("middle of a turn", mark.explanation.cget("text"))
+        self.page.search_var.set("0")
+        self.assertIn("exactly at the times above", mark.explanation.cget("text"))
+        self.page.search_var.set("abc")
+        self.assertEqual(mark.explanation.cget("text"), "Type a number of seconds.")
 
 
 class FindingDeadAir(EditPageCase):
