@@ -7,9 +7,9 @@ seamless cuts that remove it.
     kill ........ long quiet gap ........ kill
     [kill][keep a little after] ✂ ✂ [keep a little before][kill]
 
-For every gap between two consecutive kills that is at least `min_gap_seconds` long, everything
-except `keep_after_seconds` after the first kill and `keep_before_seconds` before the next one is
-removable. The exact cut points are then chosen by video/seam_finder.py so the camera keeps doing the
+Two consecutive kills whose bookmarks are `min_gap_seconds` apart or less are never cut apart. When
+they are further apart, everything except `keep_after_seconds` after the first kill and
+`keep_before_seconds` before the next one is removable. The exact cut points are then chosen by video/seam_finder.py so the camera keeps doing the
 same thing across the join (turning left stays turning left). Optionally the stretch before the very
 first kill and after the very last one is trimmed too (no join to match there).
 
@@ -46,7 +46,7 @@ SEAM_WORKERS = 4                   # gaps matched at the same time
 
 @dataclass
 class CutSettings:
-    min_gap_seconds: float = 20.0      # only gaps at least this long (kill to next kill) are cut
+    min_gap_seconds: float = 15.0      # bookmarks this far apart or closer: the whole stretch is kept
     keep_after_seconds: float = 3.0    # always keep this much after a kill ends
     keep_before_seconds: float = 4.0   # always keep this much before the next kill starts
     search_seconds: float = 6.0        # how far a cut may slide to find a seamless join
@@ -158,6 +158,24 @@ class CutPlan:
             segments.append((cursor, self.frame_count - 1))
         return segments
 
+    def split_segments(self) -> List[Tuple[int, int, bool]]:
+        """The WHOLE recording cut into consecutive pieces at every active cut: (first_frame, last_frame, is_quiet),
+        in order and with nothing missing -- what the timeline looks like after pressing Ctrl+B at each point, before
+        anything is deleted."""
+        pieces: List[Tuple[int, int, bool]] = []
+        cursor = 0
+        for cut in self.active_cuts:
+            first, last = max(cursor, cut.removed_first), min(self.frame_count - 1, cut.removed_last)
+            if last < first:
+                continue
+            if first > cursor:
+                pieces.append((cursor, first - 1, False))
+            pieces.append((first, last, True))
+            cursor = last + 1
+        if cursor <= self.frame_count - 1:
+            pieces.append((cursor, self.frame_count - 1, False))
+        return pieces
+
     @property
     def original_seconds(self) -> float:
         return self.frame_count / self.fps
@@ -204,9 +222,9 @@ def plan_cuts(
         if last_removed >= 0 and (last_removed + 1) / fps >= MIN_REMOVED_SECONDS:
             wanted.append(("start", None, first, 0, last_removed))
     for earlier, later in zip(ordered, ordered[1:]):
+        if later.timestamp_seconds - earlier.timestamp_seconds <= settings.min_gap_seconds + 1e-6:
+            continue                                      # kills close together: keep the whole stretch
         gap_start, gap_end = _event_end_seconds(earlier), later.timestamp_seconds
-        if gap_end - gap_start < settings.min_gap_seconds:
-            continue
         removable_first = frame_of(gap_start + settings.keep_after_seconds)
         removable_last = frame_of(gap_end - settings.keep_before_seconds) - 1
         if (removable_last - removable_first + 1) / fps >= MIN_REMOVED_SECONDS:

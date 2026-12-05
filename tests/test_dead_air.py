@@ -39,6 +39,130 @@ def plan_without_footage(events, frame_count, **settings):
 
 
 # ----------------------------------------------------------------------
+class TheFifteenSecondRule(unittest.TestCase):
+    def cuts(self, events, **settings):
+        base = dict(min_gap_seconds=15, keep_after_seconds=3, keep_before_seconds=4, trim_start=False, trim_end=False)
+        base.update(settings)
+        return plan_without_footage(events, 200 * 30, **base).cuts
+
+    def test_kills_fifteen_seconds_apart_or_closer_are_never_cut_apart(self):
+        for later in (15.0, 20.0, 24.9, 25.0):
+            with self.subTest(later=later):
+                self.assertEqual(self.cuts([kill(1, 10, 11), kill(2, later, later + 1)]), [])
+
+    def test_further_apart_than_fifteen_seconds_the_quiet_middle_is_cut(self):
+        cuts = self.cuts([kill(1, 10, 11), kill(2, 26, 27)])
+        self.assertEqual(len(cuts), 1)
+        self.assertEqual((cuts[0].removed_first, cuts[0].removed_last), (int(14 * FPS), int(22 * FPS) - 1))
+
+    def test_the_distance_is_measured_bookmark_to_bookmark(self):
+        """A skull that stays on screen a while does not make two kills 'closer' than their bookmarks are."""
+        self.assertEqual(len(self.cuts([kill(1, 10, 15), kill(2, 28, 29)], keep_after_seconds=2, keep_before_seconds=2)), 1)
+
+    def test_a_new_setting_starts_at_fifteen_and_only_cut(self):
+        self.assertEqual((AppConfig().edit_min_gap_seconds, AppConfig().edit_mode, CutSettings().min_gap_seconds), (15.0, "cut_only", 15.0))
+        self.assertEqual(AppConfig.from_dict({"edit_mode": "shred"}).edit_mode, "cut_only")
+
+
+class SettingsFromBeforeTheRule(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        self.path = os.path.join(directory, "config.json")
+
+    def test_an_older_file_gets_the_new_fifteen_seconds_and_keeps_everything_else(self):
+        helpers.write_text(self.path, json.dumps({"edit_min_gap_seconds": 16, "edit_keep_after_seconds": 8, "edit_keep_before_seconds": 13, "marker_name": "Frag"}))
+        from data.config import load_config
+        config = load_config(self.path)
+        self.assertEqual((config.edit_min_gap_seconds, config.edit_keep_after_seconds, config.edit_keep_before_seconds, config.marker_name), (15.0, 8.0, 13.0, "Frag"))
+
+    def test_a_number_chosen_after_the_change_is_kept(self):
+        from data.config import load_config, save_config
+        save_config(AppConfig(edit_min_gap_seconds=40.0), self.path)
+        self.assertEqual(load_config(self.path).edit_min_gap_seconds, 40.0)
+
+
+class SplitPieces(unittest.TestCase):
+    def plan(self):
+        return plan_without_footage([kill(1, 40, 41), kill(2, 100, 101), kill(3, 160, 161)], 200 * 30, min_gap_seconds=15, keep_after_seconds=3, keep_before_seconds=4)
+
+    def test_the_pieces_cover_the_whole_recording_with_nothing_missing(self):
+        plan = self.plan()
+        pieces = plan.split_segments()
+        self.assertEqual((pieces[0][0], pieces[-1][1]), (0, plan.frame_count - 1))
+        for before, after in zip(pieces, pieces[1:]):
+            self.assertEqual(after[0], before[1] + 1)
+        quiet = [(a, b) for a, b, is_quiet in pieces if is_quiet]
+        self.assertEqual(quiet, [(c.removed_first, c.removed_last) for c in plan.active_cuts])
+        kept = [(a, b) for a, b, is_quiet in pieces if not is_quiet]
+        self.assertEqual(kept, plan.keep_segments())
+
+    def test_a_cut_switched_off_is_not_split(self):
+        plan = self.plan()
+        plan.cuts[1].enabled = False
+        self.assertEqual(sum(1 for *_x, quiet in plan.split_segments() if quiet), len(plan.cuts) - 1)
+
+    def test_with_no_cuts_the_recording_is_one_piece(self):
+        plan = plan_without_footage([kill(1, 10, 11), kill(2, 20, 21)], 25 * 30, min_gap_seconds=15)
+        self.assertEqual(plan.split_segments(), [(0, 25 * 30 - 1, False)])
+
+
+class CuttingMidTurn(unittest.TestCase):
+    @staticmethod
+    def track(first_frame, velocities):
+        n = len(velocities)
+        thumbs = np.tile(np.linspace(0.2, 0.8, 16 * 9 * 3, dtype=np.float32), (n, 1))     # every frame looks alike
+        return seam_finder.WindowTrack(
+            frames=np.arange(first_frame, first_frame + 2 * n, 2, dtype=np.int64), step_seconds=1 / 15,
+            motion_x=np.array(velocities, np.float32), motion_y=np.zeros(n, np.float32),
+            response=np.ones(n, np.float32), thumbs=thumbs,
+        )
+
+    def test_two_halves_of_a_left_turn_are_preferred_over_two_still_moments(self):
+        out_track = self.track(0, [0.0] * 20 + [0.5] * 20)          # still, then turning left
+        in_track = self.track(1000, [0.5] * 20 + [0.0] * 20)        # turning left, then still
+        seam = seam_finder.choose_seam(out_track, in_track, (0, 80), (1000, 1080))
+        self.assertEqual(seam.description, "turning left → turning left")
+
+    def test_a_turn_is_never_joined_to_the_opposite_turn_just_to_be_mid_turn(self):
+        out_track = self.track(0, [0.0] * 20 + [0.5] * 20)
+        in_track = self.track(1000, [-0.5] * 20 + [0.0] * 20)
+        seam = seam_finder.choose_seam(out_track, in_track, (0, 80), (1000, 1080))
+        self.assertEqual(seam.description, "steady → steady")
+
+
+class QuietPiecesInResolve(unittest.TestCase):
+    def build(self, accepts=True):
+        clip = FakeClip("C:/v/rec.mkv")
+        pool = FakeMediaPool(FakeFolder([clip]))
+        if not accepts:
+            real = pool._build
+
+            def build(*args, **kwargs):
+                timeline = real(*args, **kwargs)
+                for item in timeline._items:
+                    item.accepts_colour = False
+                return timeline
+            pool._build = build
+        project = FakeCutProject(pool)
+        result = create_cut_timeline(project, FakeCurrentTimeline(), "C:/v/rec.mkv", [(0, 99), (100, 199), (200, 299)], "split", highlight=[False, True, False])
+        return pool, result
+
+    def test_only_the_flagged_pieces_are_coloured(self):
+        pool, result = self.build()
+        self.assertEqual((result.quiet_pieces, result.coloured), (1, 1))
+        self.assertEqual([item.colour for item in pool.timelines[-1].GetItemListInTrack("video", 1)], [None, "Orange", None])
+
+    def test_a_resolve_that_will_not_colour_still_gives_the_split_and_says_how_many(self):
+        _pool, result = self.build(accepts=False)
+        self.assertEqual((result.quiet_pieces, result.coloured, result.placed_clips), (1, 0, 3))
+
+    def test_a_normal_cut_timeline_colours_nothing(self):
+        pool = FakeMediaPool(FakeFolder([FakeClip("C:/v/rec.mkv")]))
+        result = create_cut_timeline(FakeCutProject(pool), FakeCurrentTimeline(), "C:/v/rec.mkv", [(0, 99)], "cut")
+        self.assertEqual((result.quiet_pieces, result.coloured), (0, 0))
+
+
 class PlanningTests(unittest.TestCase):
     def test_a_long_gap_is_cut_but_the_margins_around_the_kills_stay(self):
         # kill 1 ends at 11 s, kill 2 starts at 71 s: 60 s apart. Keep 3 s after and 4 s before.
@@ -75,7 +199,7 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual([c.kind for c in none.cuts if c.kind != "gap"], [])
 
     def test_a_kill_near_the_very_start_or_end_is_not_trimmed(self):
-        plan = plan_without_footage([kill(1, 12, 13), kill(2, 28, 29)], 40 * 30)
+        plan = plan_without_footage([kill(1, 12, 13), kill(2, 28, 29)], 40 * 30, min_gap_seconds=20)
         self.assertEqual(plan.cuts, [], "12 s before the first kill and 11 s after the last are both under 20 s")
 
     def test_events_are_used_in_time_order_and_a_manual_event_without_an_end_works(self):
@@ -128,7 +252,7 @@ class PlanningTests(unittest.TestCase):
 
     def test_a_damaged_config_falls_back_to_the_edit_defaults(self):
         config = AppConfig.from_dict({"edit_min_gap_seconds": "soon", "edit_keep_after_seconds": 1e12, "edit_trim_start": "yes"})
-        self.assertEqual(config.edit_min_gap_seconds, 20.0)
+        self.assertEqual(config.edit_min_gap_seconds, 15.0)
         self.assertEqual(config.edit_keep_after_seconds, 120.0)
         self.assertTrue(config.edit_trim_start)
 
@@ -284,8 +408,15 @@ class FakeFolder:
 
 
 class FakeTimelineItem:
-    def __init__(self, pool_item, frames):
+    def __init__(self, pool_item, frames, accepts_colour=True):
         self._pool_item, self._frames = pool_item, frames
+        self.colour = None
+        self.accepts_colour = accepts_colour
+
+    def SetClipColor(self, colour):
+        if self.accepts_colour:
+            self.colour = colour
+        return self.accepts_colour
 
     def GetMediaPoolItem(self):
         return self._pool_item

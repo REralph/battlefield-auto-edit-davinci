@@ -509,6 +509,8 @@ class CutTimelineResult:
     placed_frames: Optional[int] = None
     verification_error: Optional[str] = None
     timeline: object = field(default=None, repr=False, compare=False)   # the new Resolve timeline (to render next)
+    quiet_pieces: int = 0                                                # pieces that should have been coloured ...
+    coloured: int = 0                                                    # ... and how many Resolve really coloured
 
     @property
     def verified(self) -> bool:
@@ -564,10 +566,36 @@ def find_source_media_item(project, timeline, source_path: str):
     return None
 
 
+QUIET_CLIP_COLOUR = "Orange"       # one of Resolve's clip colours: the quiet pieces of a split-only timeline
+
+
+def _colour_pieces(timeline, highlight: List[bool], colour: str) -> int:
+    """Colours the flagged video pieces (and their sound) so they are easy to pick out and delete. Best effort:
+    returns how many video pieces Resolve accepted."""
+    coloured = 0
+    for kind in ("video", "audio"):
+        try:
+            items = timeline.GetItemListInTrack(kind, 1) or []
+        except Exception:  # noqa: BLE001 - colouring is a convenience; the cuts are already there
+            continue
+        for item, flagged in zip(items, highlight):
+            if not flagged:
+                continue
+            try:
+                accepted = bool(item.SetClipColor(colour))
+            except Exception:  # noqa: BLE001
+                accepted = False
+            if accepted and kind == "video":
+                coloured += 1
+    return coloured
+
+
 def create_cut_timeline(
     project, timeline, source_path: str, segments: List[Tuple[int, int]], name: str,
+    highlight: Optional[List[bool]] = None,
 ) -> CutTimelineResult:
-    """Builds a NEW timeline from the kept stretches of the recording at `source_path`.
+    """Builds a NEW timeline from stretches of the recording at `source_path`: only the kept ones, or -- split-only --
+    every piece of the recording in order, with `highlight` marking the quiet ones to colour for deleting by hand.
 
     `segments` are inclusive (first_frame, last_frame) pairs of source-clip frames, in order. The user's
     existing timeline is never touched -- the cut is a separate timeline beside it, so a bad cut costs
@@ -585,12 +613,16 @@ def create_cut_timeline(
 
     # Never ask for frames past the end of the clip Resolve actually holds.
     segments = list(segments)
+    flags = list(highlight) if highlight is not None else None
     try:
         available = int(float(item.GetClipProperty("Frames")))
     except (TypeError, ValueError):
         available = None
     if available:
-        segments = [(a, min(b, available - 1)) for a, b in segments if a <= available - 1]
+        inside = [index for index, (a, _b) in enumerate(segments) if a <= available - 1]
+        segments = [(segments[i][0], min(segments[i][1], available - 1)) for i in inside]
+        if flags is not None:
+            flags = [flags[i] for i in inside]
         if not segments:
             raise ResolveCutError("The planned cuts are outside the clip Resolve holds -- is it the same recording?")
 
@@ -631,6 +663,9 @@ def create_cut_timeline(
     result = CutTimelineResult(
         used_name, expected_clips=len(segments), expected_frames=expected_frames, timeline=new_timeline,
     )
+    if flags is not None:
+        result.quiet_pieces = sum(1 for flag in flags if flag)
+        result.coloured = _colour_pieces(new_timeline, flags, QUIET_CLIP_COLOUR)
     try:
         placed = new_timeline.GetItemListInTrack("video", 1) or []
         result.placed_clips = len(placed)
