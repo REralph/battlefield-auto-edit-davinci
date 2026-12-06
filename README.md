@@ -2,7 +2,7 @@
 
 <img src="assets/app_icon.png" alt="BF5 Edit Tool logo" width="128">
 
-# BF5 Edit Tool
+# Battlefield Auto-Edit for DaVinci Resolve (BF5 Edit Tool)
 
 **Bookmark every kill. Cut the dead air between them.**
 
@@ -58,7 +58,7 @@ around where the skulls appear.
 ## Download and run (Windows)
 
 1. Install [Python 3](https://www.python.org/downloads/) (the app is developed on 3.13).
-2. Download **Source code (zip)** from the [latest release](https://github.com/REralph/bf5-edit-tool/releases/latest)
+2. Download **Source code (zip)** from the [latest release](https://github.com/REralph/battlefield-auto-edit-davinci/releases/latest)
    and unzip it.
 3. Double-click **`setup.bat`** once (it creates a private `.venv` and installs the libraries), then
    **`run.bat`** to start the app.
