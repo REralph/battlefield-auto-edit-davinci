@@ -215,6 +215,13 @@ class EditPage(ctk.CTkFrame):
                 "turning the same way on both sides -- best in the middle of a turn. Delete the quiet piece and the two "
                 "halves of the turn join up, so it looks like one movement. If nothing matches well, it looks a bit further.")
 
+    def _explain_reload(self) -> str:
+        after = self._typed(self.keep_after_var)
+        kept = "your 'Keep after each kill' seconds" if after is None else f"{after:g} seconds after a kill"
+        return ("The app watches your ammo numbers after each kill. When rounds leave the small number and appear in the big "
+                "one, that is a reload: the cut waits until it is done, then looks for a turn. "
+                f"It still keeps at least {kept}. No reload seen (or you are in a vehicle): it cuts as usual.")
+
     def _build_settings_card(self) -> None:
         colors, config = self.colors, self.app.config
         card = self._card("DEAD AIR", "DEAD_AIR_SETTINGS")
@@ -245,6 +252,24 @@ class EditPage(ctk.CTkFrame):
             checks, text="Also trim after the last kill", variable=self.trim_end_var,
             text_color=colors["text_primary"],
         ).pack(side="left", padx=(24, 0))
+
+        reload_holder = ctk.CTkFrame(card, fg_color="transparent", height=0)
+        reload_holder.pack(fill="x", padx=20, pady=(8, 0))
+        reload_row = ctk.CTkFrame(reload_holder, fg_color="transparent")
+        reload_row.pack(fill="x")
+        self.after_reload_var = tk.BooleanVar(value=config.edit_after_reload)
+        reload_box = ctk.CTkCheckBox(
+            reload_row, text="Wait for my reload before cutting", variable=self.after_reload_var,
+            text_color=colors["text_primary"],
+        )
+        reload_box.pack(side="left")
+        self.reload_eye = EyeMark(reload_row, colors, self._explain_reload, reload_holder, wraplength=760)
+        self.reload_eye.pack(side="left", padx=(10, 0))
+        self.eye_marks.append(self.reload_eye)
+        devtools.field_label(
+            reload_row, self.app, colors, "EDIT_AFTER_RELOAD", lambda: "on" if self.after_reload_var.get() else "off",
+            anchor=self.reload_eye, side="right",
+        )
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=20, pady=(14, 4))
@@ -534,6 +559,7 @@ class EditPage(ctk.CTkFrame):
         return CutSettings(
             min_gap_seconds=values[0], keep_after_seconds=values[1], keep_before_seconds=values[2],
             search_seconds=values[3], trim_start=self.trim_start_var.get(), trim_end=self.trim_end_var.get(),
+            after_reload=self.after_reload_var.get(),
         )
 
     def _on_find(self) -> None:
@@ -603,6 +629,7 @@ class EditPage(ctk.CTkFrame):
         app_log.event(
             "edit.plan", cuts=len(plan.cuts), gaps=sum(1 for c in plan.cuts if c.kind == "gap"),
             removed_seconds=round(plan.removed_seconds), original_seconds=round(plan.original_seconds),
+            reloads=sum(1 for c in plan.cuts if c.reload_seconds is not None),
         )
         if not plan.cuts:
             self._set_status(
@@ -610,8 +637,10 @@ class EditPage(ctk.CTkFrame):
                 self.colors["text_secondary"], True,
             )
         else:
+            reloads = sum(1 for c in plan.cuts if c.reload_seconds is not None)
+            seen = f" A reload was seen before {reloads} of them." if reloads else ""
             self._set_status(
-                f"Finished -- {len(plan.cuts)} cut(s) found. Review them below, then create the edit.",
+                f"Finished -- {len(plan.cuts)} cut(s) found.{seen} Review them below, then create the edit.",
                 self.colors["success"], True,
             )
         self._render_plan()
@@ -655,7 +684,8 @@ class EditPage(ctk.CTkFrame):
         detail = ctk.CTkLabel(
             text,
             text=f"removes {clock(cut.removed_seconds)}  ({clock(cut.start_seconds)} → {clock(cut.end_seconds)})"
-            f"   ·   {cut.seam_text}",
+            f"   ·   {cut.seam_text}"
+            + ("" if cut.reload_seconds is None else f"   ·   reload seen at {clock(cut.reload_seconds)}"),
             font=("Segoe UI", 11), text_color=colors["text_secondary"], anchor="w",
         )
         detail.pack(fill="x")

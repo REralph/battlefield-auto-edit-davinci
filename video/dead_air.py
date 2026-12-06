@@ -9,9 +9,11 @@ seamless cuts that remove it.
 
 Two consecutive kills whose bookmarks are `min_gap_seconds` apart or less are never cut apart. When
 they are further apart, everything except `keep_after_seconds` after the first kill and
-`keep_before_seconds` before the next one is removable. The exact cut points are then chosen by video/seam_finder.py so the camera keeps doing the
-same thing across the join (turning left stays turning left). Optionally the stretch before the very
-first kill and after the very last one is trimmed too (no join to match there).
+`keep_before_seconds` before the next one is removable. If a reload follows the first kill
+(video/reload_finder.py reads the ammo counter), nothing is removed before it is done. The exact cut points are
+then chosen by video/seam_finder.py so the camera keeps doing the same thing across the join (turning left stays
+turning left). Optionally the stretch before the very first kill and after the very last one is trimmed too (no join
+to match there).
 
 The plan is pure data (frame indices); nothing is written or modified. resolve/resolve_controller.py
 turns the kept segments into a NEW timeline, and `write_cut_list()` records them in files.
@@ -30,6 +32,7 @@ import cv2
 
 from data.config import EDIT_KEEP_RANGE, EDIT_MIN_GAP_RANGE, EDIT_SEARCH_RANGE, AppConfig
 from data.detection import Event, format_seconds
+from video.reload_finder import find_reload
 from video.seam_finder import SeamChoice, find_seam
 
 # Bounds for the settings (also what the EDIT page clamps its fields to) live in data/config.py.
@@ -42,6 +45,9 @@ GOOD_ENOUGH_QUALITY = 50           # below this match %, the search is widened o
 WIDEN_FACTOR = 3.0                 # ... to this many times the normal search width
 MAX_SEARCH_SECONDS = 20.0
 SEAM_WORKERS = 4                   # gaps matched at the same time
+RELOAD_LEAD_SECONDS = 3.0          # the ammo counter is read from this long before a kill ...
+RELOAD_WAIT_SECONDS = 20.0         # ... until this long after it (longer if more than this is kept anyway)
+RELOAD_SETTLE_SECONDS = 0.8        # the cut may start this long after the counter shows the new number
 
 
 @dataclass
@@ -52,13 +58,14 @@ class CutSettings:
     search_seconds: float = 6.0        # how far a cut may slide to find a seamless join
     trim_start: bool = True            # also drop the footage before the first kill
     trim_end: bool = True              # ... and after the last kill
+    after_reload: bool = True          # a cut after a kill waits for the reload that follows it
 
     @staticmethod
     def from_config(config: AppConfig) -> "CutSettings":
         return CutSettings(
             min_gap_seconds=config.edit_min_gap_seconds, keep_after_seconds=config.edit_keep_after_seconds,
             keep_before_seconds=config.edit_keep_before_seconds, search_seconds=config.edit_search_seconds,
-            trim_start=config.edit_trim_start, trim_end=config.edit_trim_end,
+            trim_start=config.edit_trim_start, trim_end=config.edit_trim_end, after_reload=config.edit_after_reload,
         ).clamped()
 
     def store_in(self, config: AppConfig) -> None:
@@ -68,6 +75,7 @@ class CutSettings:
         config.edit_search_seconds = self.search_seconds
         config.edit_trim_start = self.trim_start
         config.edit_trim_end = self.trim_end
+        config.edit_after_reload = self.after_reload
 
     def clamped(self) -> "CutSettings":
         def clamp(value: float, bounds: Tuple[float, float], default: float) -> float:
@@ -81,7 +89,7 @@ class CutSettings:
             keep_after_seconds=clamp(self.keep_after_seconds, KEEP_RANGE, defaults.keep_after_seconds),
             keep_before_seconds=clamp(self.keep_before_seconds, KEEP_RANGE, defaults.keep_before_seconds),
             search_seconds=clamp(self.search_seconds, SEARCH_RANGE, defaults.search_seconds),
-            trim_start=bool(self.trim_start), trim_end=bool(self.trim_end),
+            trim_start=bool(self.trim_start), trim_end=bool(self.trim_end), after_reload=bool(self.after_reload),
         )
 
 
@@ -97,6 +105,7 @@ class Cut:
     fps: float
     seam: Optional[SeamChoice] = None
     enabled: bool = True
+    reload_seconds: Optional[float] = None     # when the reload after the earlier kill showed, if one was seen
 
     @property
     def removed_frames(self) -> int:
@@ -121,6 +130,10 @@ class Cut:
         if self.kind == "end":
             return f"After the last kill (#{self.after_event})"
         return f"Between kill #{self.after_event} and kill #{self.before_event}"
+
+    @property
+    def reload_text(self) -> str:
+        return "" if self.reload_seconds is None else f"reload seen at {format_seconds(self.reload_seconds)}"
 
     @property
     def seam_text(self) -> str:
@@ -261,7 +274,10 @@ def plan_cuts(
         progress(done, len(cuts), f"Matching {len(gap_cuts)} cut(s)...")
     workers = max(1, min(SEAM_WORKERS, os.cpu_count() or 1, len(gap_cuts)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_match_gap, cut, video_path, fps, settings, should_cancel) for cut in gap_cuts]
+        futures = [
+            pool.submit(_match_gap, cut, wanted[cut.number - 1][1], video_path, fps, settings, should_cancel)
+            for cut in gap_cuts
+        ]
         for future in as_completed(futures):
             future.result()
             done += 1
@@ -271,16 +287,38 @@ def plan_cuts(
     return plan
 
 
-def _match_gap(cut: Cut, video_path: str, fps: float, settings: CutSettings, should_cancel) -> Cut:
-    """One worker's job: open its own reader and find the seam for one gap."""
+def _match_gap(cut: Cut, kill: Event, video_path: str, fps: float, settings: CutSettings, should_cancel) -> Cut:
+    """One worker's job: open its own reader, wait out a reload after `kill` (the one before the gap) and find
+    the seam for the gap."""
     if should_cancel is not None and should_cancel():
         return cut
     capture = cv2.VideoCapture(video_path)
     try:
         if capture.isOpened():
+            if settings.after_reload:
+                _after_reload(cut, kill, capture, fps, settings, should_cancel)
             _with_seam(cut, capture, fps, settings, should_cancel)
     finally:
         capture.release()
+    return cut
+
+
+def _after_reload(cut: Cut, kill: Event, capture, fps: float, settings: CutSettings, should_cancel) -> Cut:
+    """Looks for the first reload that follows `kill` and moves the start of the cut past it, so the footage keeps
+    the whole reload and the join is looked for afterwards. The cut only ever starts later, never earlier, and is
+    left alone if so little would remain that it isn't worth making."""
+    ended = int(round(_event_end_seconds(kill) * fps))
+    wait = max(RELOAD_WAIT_SECONDS, settings.keep_after_seconds + settings.search_seconds)
+    found = find_reload(
+        capture, fps, int(round((kill.timestamp_seconds - RELOAD_LEAD_SECONDS) * fps)),
+        min(cut.removed_last, ended + int(round(wait * fps))), not_before=ended, should_cancel=should_cancel,
+    )
+    if found is None:
+        return cut
+    cut.reload_seconds = found / fps
+    settled = found + int(round(RELOAD_SETTLE_SECONDS * fps))
+    if settled > cut.removed_first and (cut.removed_last - settled + 1) / fps >= MIN_REMOVED_SECONDS:
+        cut.removed_first = settled
     return cut
 
 
@@ -320,7 +358,7 @@ def cut_list_rows(plan: CutPlan) -> List[dict]:
             "remove_from": format_seconds(cut.start_seconds), "remove_to": format_seconds(cut.end_seconds),
             "removed_seconds": round(cut.removed_seconds, 3),
             "first_removed_frame": cut.removed_first, "last_removed_frame": cut.removed_last,
-            "seam": cut.seam_text,
+            "seam": cut.seam_text, "reload": cut.reload_text,
         })
     return rows
 

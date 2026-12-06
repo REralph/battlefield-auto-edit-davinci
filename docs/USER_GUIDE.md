@@ -225,6 +225,14 @@ kill ........ long quiet gap ........ kill
    *Keep after each kill* seconds after the first kill (it "ends" when its skull leaves the kill feed) and *Keep before
    the next kill* seconds before the next one. Optionally the footage before the first kill and after the last one is
    trimmed too. (Defaults: 15 s, 3 s, 4 s, both ends trimmed. They're remembered.)
+   **Wait for my reload before cutting** (on by default): after each kill the app reads the ammo counter at the bottom
+   right. When rounds move from the reserve figure into the big one (13 | 155 → 31 | 137) that is a reload, and the cut
+   may not start before it is done -- so the join, and the turn it looks for, come after it. The first reload within 20
+   seconds of the kill counts; *Keep after each kill* is still the minimum, so lower it if you want cuts to follow the
+   reload closely. Switching weapons or picking up ammo doesn't add up that way and is ignored. It needs the standard
+   HUD on a 16:9 picture; vehicles have no reserve to move rounds from, and a reserve figure lost against a very bright
+   background means that reload is simply not seen (the cut is then made as usual). Each cut row says when a reload was
+   seen. Looking for reloads makes FIND DEAD AIR take roughly half as long again.
 2. **The join is chosen, not guessed.** Cutting out the middle of a gap leaves two pieces that butt together. If the
    camera is swinging left at the end of the first piece and the second starts with a still view (or a turn to the
    right) the cut jumps. So the app measures the camera motion in the footage around each gap -- the picture's slide
@@ -339,6 +347,7 @@ BF5_Auto_Marker/
 │   ├── video_probe.py             metadata, frame extraction
 │   ├── video_scanner.py           the scan loop: region crop, detection, neighbour check, event grouping
 │   ├── dead_air.py                EDIT: which gaps to cut, the kept footage, cut-list files
+│   ├── reload_finder.py           EDIT: reading the ammo counter to see when a reload finishes
 │   └── seam_finder.py             EDIT: camera-motion measurement and choosing the seamless join
 ├── detectors/
 │   ├── skull_detector.py          grayscale multi-template matcher (the original detector)

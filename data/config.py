@@ -69,6 +69,7 @@ class AppConfig:
     edit_search_seconds: float = 6.0          # how far a cut may slide to find a matching moment
     edit_trim_start: bool = True              # also drop the footage before the first kill
     edit_trim_end: bool = True                # ... and after the last kill
+    edit_after_reload: bool = True            # a cut after a kill waits for the reload that follows it
     edit_mode: str = "cut_only"               # EDIT_MODES: split only (you delete the pieces) / cut and delete
     edit_rules_version: int = EDIT_RULES_VERSION
 
@@ -104,7 +105,7 @@ class AppConfig:
 
         for name in (
             "enable_neighbor_validation", "multiple_skull_detection", "developer_mode",
-            "edit_trim_start", "edit_trim_end",
+            "edit_trim_start", "edit_trim_end", "edit_after_reload",
         ):
             if not isinstance(merged[name], bool):
                 merged[name] = getattr(defaults, name)
