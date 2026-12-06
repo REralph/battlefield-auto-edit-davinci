@@ -178,7 +178,7 @@ class TheEyes(EditPageCase):
     def test_every_number_and_the_switch_has_an_eye_that_explains_it_underneath(self):
         self.load()
         marks = list(self.page.eye_marks) + [self.page.mode_eye]
-        self.assertEqual(len(marks), 5)
+        self.assertEqual(len(marks), 6)
         for mark in marks:
             self.assertFalse(mark.explanation.winfo_ismapped())
             mark.invoke()
@@ -219,6 +219,42 @@ class TheEyes(EditPageCase):
         self.assertIn("exactly at the times above", mark.explanation.cget("text"))
         self.page.search_var.set("abc")
         self.assertEqual(mark.explanation.cget("text"), "Type a number of seconds.")
+
+
+class WaitingForTheReload(EditPageCase):
+    def test_it_is_on_to_begin_with_and_switching_it_off_is_remembered(self):
+        self.load()
+        self.assertTrue(self.page.after_reload_var.get())
+        self.page.after_reload_var.set(False)
+        self.find()
+        self.assertFalse(self.page.plan.settings.after_reload)
+        self.assertFalse(load_config().edit_after_reload)
+
+    def test_a_reload_that_is_seen_moves_the_cut_and_is_said_on_the_page(self):
+        import video.dead_air as dead_air
+        self.load()
+        with mock.patch.object(dead_air, "find_reload", lambda *a, **k: int(15 * FPS)):
+            self.find()
+        cut = self.page.plan.cuts[0]
+        self.assertGreaterEqual(cut.start_seconds, 15.8)
+        self.assertIn("A reload was seen before 1 of them", self.page.status_label.cget("text"))
+        self.assertIn("reload seen at 0:15", " ".join(self.texts(self.page.rows_frame)))
+
+    def test_with_none_seen_nothing_is_said(self):
+        self.load()
+        self.find()
+        self.assertNotIn("reload", self.page.status_label.cget("text"))
+        self.assertNotIn("reload seen", " ".join(self.texts(self.page.rows_frame)))
+
+    def test_its_eye_explains_it_with_the_typed_number(self):
+        self.load()
+        self.page.keep_after_var.set("8")
+        self.page.reload_eye.invoke()
+        self.pump(0.1)
+        text = self.page.reload_eye.explanation.cget("text")
+        self.assertIn("waits until it is done", text)
+        self.assertIn("at least 8 seconds after a kill", text)
+        self.assertTrue(self.page.reload_eye.explanation.winfo_ismapped())
 
 
 class FindingDeadAir(EditPageCase):
