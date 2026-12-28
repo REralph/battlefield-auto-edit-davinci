@@ -67,7 +67,7 @@ class EditPageCase(UiTestCase):
         self.page.min_gap_var.set("10")
         self.page.keep_after_var.set("2")
         self.page.keep_before_var.set("2")
-        self.page.search_var.set("4")
+        self.app.config.edit_search_seconds = 4.0
         self.page.trim_start_var.set(False)
         self.page.trim_end_var.set(False)
 
@@ -84,17 +84,17 @@ class EditPageCase(UiTestCase):
 class NavigationAndStates(EditPageCase):
     def test_editing_is_its_own_tab_and_calibration_is_not_a_tab(self):
         import ui.main_window as main_window
-        self.assertEqual(main_window.NAV_ITEMS, ["UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"])
-        self.assertIn("EDITING", self.app.nav_buttons)
+        self.assertEqual(main_window.NAV_ITEMS, ["UPLOAD", "BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "CAMERA", "SETTINGS"])
+        self.assertIn("DELETE DEAD AIR", self.app.nav_buttons)
         self.assertNotIn("CALIBRATION", self.app.nav_buttons)
         self.assertIs(self.page, self.app.pages["EDITING"])
         self.app.show_page("SETTINGS")
         self.pump(0.2)
-        self.app.nav_buttons["EDITING"].invoke()
+        self.app.nav_buttons["DELETE DEAD AIR"].invoke()
         self.pump(0.3)
-        self.assertEqual(self.app.current_page_name, "EDITING")
+        self.assertEqual(self.app.current_page_name, "DELETE DEAD AIR")
         self.assertTrue(self.page.winfo_ismapped())
-        self.assertIn("EDITING", self.texts(self.page))
+        self.assertIn("DELETE DEAD AIR", self.texts(self.page))
     def test_without_a_video_it_explains_what_to_do_and_cannot_start(self):
         self.app.show_page("EDIT")
         self.pump(0.2)
@@ -131,7 +131,7 @@ class OnlyCut(EditPageCase):
         self.load()
         self.find()
         self.assertEqual(self.page.create_btn.cget("text"), "CREATE SPLIT TIMELINE IN RESOLVE")
-        self.assertIn("coloured orange", self.page.create_note.cget("text"))
+        self.assertIn("coloured orange", self.page.mode_explanation.cget("text"))
         self.assertIn("split off for you to delete", self.page.summary_label.cget("text"))
         self.assertEqual(str(self.page.create_btn.cget("state")), "normal")
         self.assertEqual(str(self.page.render_btn.cget("state")), "disabled", "a split timeline is just the whole recording")
@@ -154,11 +154,12 @@ class OnlyCut(EditPageCase):
         self.page._on_create()
         self.wait_for(lambda: not self.page._creating, 30, "the split timeline")
         self.pump(0.2)
-        name, infos = next((call[1], call[2]) for call in self.pool.calls if call[0] == "from_clips")
+        self.assertEqual([c[0] for c in self.pool.calls], ["empty", "append"])
+        name, infos = self.pool.calls[0][1], self.pool.calls[1][1]
         self.assertTrue(name.startswith("BF5 split - "))
-        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(a, b) for a, b, _ in pieces])
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(a, b + 1) for a, b, _ in pieces])
         self.assertEqual(infos[0]["startFrame"], 0)
-        self.assertEqual(infos[-1]["endFrame"], self.page.plan.frame_count - 1, "nothing is taken out")
+        self.assertEqual(infos[-1]["endFrame"], self.page.plan.frame_count, "nothing is taken out")
         built = self.pool.timelines[-1].GetItemListInTrack("video", 1)
         self.assertEqual([item.colour for item in built], ["Orange" if quiet else None for _a, _b, quiet in pieces])
         text = self.page.result_label.cget("text")
@@ -168,57 +169,83 @@ class OnlyCut(EditPageCase):
         self.dialogs.show_error.assert_not_called()
 
 
-class TheEyes(EditPageCase):
-    def eye(self, index):
-        mark = self.page.eye_marks[index]
-        mark.invoke()
-        self.pump(0.1)
-        return mark
+class TheExplanations(EditPageCase):
+    def words(self, index):
+        return self.page.explanations[index][0].cget("text")
 
-    def test_every_number_and_the_switch_has_an_eye_that_explains_it_underneath(self):
+    def test_every_setting_has_its_explanation_on_show_to_its_right(self):
         self.load()
-        marks = list(self.page.eye_marks) + [self.page.mode_eye]
-        self.assertEqual(len(marks), 6)
-        for mark in marks:
-            self.assertFalse(mark.explanation.winfo_ismapped())
-            mark.invoke()
-            self.pump(0.1)
-            self.assertTrue(mark.explanation.winfo_ismapped())
-            self.assertGreater(mark.explanation.winfo_rooty(), mark.winfo_rooty())
-            mark.invoke()
-            self.pump(0.1)
-            self.assertFalse(mark.explanation.winfo_ismapped())
+        self.pump(0.3)
+        self.assertEqual(len(self.page.explanations), 6)
+        for (label, _explain), cell in zip(self.page.explanations, self.page._control_cells):
+            self.assertTrue(label.winfo_ismapped())
+            self.assertTrue(label.cget("text"))
+            self.assertGreaterEqual(label.winfo_rootx(), cell.winfo_rootx() + cell.winfo_width())
+        self.assertTrue(self.page.mode_explanation.winfo_ismapped())
+        self.assertGreater(self.page.mode_explanation.winfo_rootx(), self.page.mode_buttons.winfo_rootx())
         self.dialogs.show_info.assert_not_called()
+
+    def test_there_is_no_matching_moment_number_to_set(self):
+        self.load()
+        shown = " ".join(self.texts(self.page))
+        self.assertNotIn("matching moment", shown)
+        self.assertFalse(hasattr(self.page, "search_var"))
+
+    def test_they_fit_beside_the_settings_in_the_smallest_window(self):
+        self.root.geometry("1150x780")
+        self.load()
+        self.pump(0.5)
+        page_right = self.page.winfo_rootx() + self.page.winfo_width()
+        for label in [label for label, _ in self.page.explanations] + [self.page.mode_explanation]:
+            self.assertLessEqual(label.winfo_rootx() + label.winfo_width(), page_right)
 
     def test_the_words_use_the_numbers_as_they_are_typed(self):
         self.load()
-        self.page.min_gap_var.set("15")
+        self.page.min_gap_var.set("16")
         self.page.keep_after_var.set("2")
         self.page.keep_before_var.set("3")
-        mark = self.eye(0)
-        self.assertIn("15 seconds apart or less: nothing is cut", mark.explanation.cget("text"))
-        self.assertNotIn("really", mark.explanation.cget("text"))
+        self.assertIn("16 seconds apart or closer stay together", self.words(0))
+        self.assertNotIn("only something to cut", self.words(0))
         self.page.min_gap_var.set("30")
-        self.assertIn("30 seconds apart or less", mark.explanation.cget("text"), "updates while it is open")
-        self.assertIn("After a kill, the next 2 seconds stay in", self.eye(1).explanation.cget("text"))
-        self.assertIn("The 3 seconds before the next kill stay in", self.eye(2).explanation.cget("text"))
+        self.assertIn("30 seconds apart or closer", self.words(0), "updates as it is typed")
+        self.assertIn("At least 2 seconds after a kill", self.words(1))
+        self.assertIn("turn the same way on both sides", self.words(1))
+        self.assertIn("The 3 seconds before the next kill", self.words(2))
+        self.page.keep_after_var.set("abc")
+        self.assertEqual(self.words(1), "Type a number of seconds.")
 
     def test_it_warns_when_the_kept_seconds_swallow_the_gap(self):
         self.load()
         self.page.min_gap_var.set("15")
         self.page.keep_after_var.set("8")
         self.page.keep_before_var.set("13")
-        self.assertIn("more than about 23 seconds apart", self.eye(0).explanation.cget("text"))
+        self.assertIn("from about 23 seconds apart", self.words(0))
 
-    def test_the_search_eye_explains_the_turn_and_zero(self):
+    def test_a_box_that_is_unticked_says_what_off_means(self):
         self.load()
-        self.page.search_var.set("6")
-        mark = self.eye(3)
-        self.assertIn("middle of a turn", mark.explanation.cget("text"))
-        self.page.search_var.set("0")
-        self.assertIn("exactly at the times above", mark.explanation.cget("text"))
-        self.page.search_var.set("abc")
-        self.assertEqual(mark.explanation.cget("text"), "Type a number of seconds.")
+        for var, index in ((self.page.trim_start_var, 3), (self.page.trim_end_var, 4), (self.page.after_reload_var, 5)):
+            var.set(True)
+            self.assertNotIn("Off:", self.words(index))
+            var.set(False)
+            self.assertIn("Off:", self.words(index))
+
+
+class TheReviewList(EditPageCase):
+    def test_every_two_kills_have_a_row_saying_how_far_apart_and_how_much_is_cut_off(self):
+        self.load()
+        self.app.events = [kill(1, 5, 6), kill(2, 12, 13), kill(3, 52, 53)]
+        self.find()
+        shown = " ".join(self.texts(self.page.rows_frame))
+        self.assertIn("Kill #1 → kill #2  ·  7 s apart  ·  nothing cut: 10 s apart or closer", shown)
+        self.assertRegex(shown, r"Kill #2 → kill #3  ·  40 s apart  ·  cut off 0:\d\d")
+        self.assertEqual(len(self.page._row_frames), 1, "only the cut has a switch")
+
+    def test_with_nothing_to_cut_the_rows_still_say_why(self):
+        self.load()
+        self.app.events = [kill(1, 5, 6), kill(2, 12, 13)]
+        self.find(accept=False)
+        self.assertIn("No dead air to cut", self.page.status_label.cget("text"))
+        self.assertIn("7 s apart  ·  nothing cut", " ".join(self.texts(self.page.rows_frame)))
 
 
 class WaitingForTheReload(EditPageCase):
@@ -246,15 +273,9 @@ class WaitingForTheReload(EditPageCase):
         self.assertNotIn("reload", self.page.status_label.cget("text"))
         self.assertNotIn("reload seen", " ".join(self.texts(self.page.rows_frame)))
 
-    def test_its_eye_explains_it_with_the_typed_number(self):
+    def test_its_explanation_is_beside_it(self):
         self.load()
-        self.page.keep_after_var.set("8")
-        self.page.reload_eye.invoke()
-        self.pump(0.1)
-        text = self.page.reload_eye.explanation.cget("text")
-        self.assertIn("waits until it is done", text)
-        self.assertIn("at least 8 seconds after a kill", text)
-        self.assertTrue(self.page.reload_eye.explanation.winfo_ismapped())
+        self.assertIn("waits until the reload is done", self.page.explanations[5][0].cget("text"))
 
 
 class FindingDeadAir(EditPageCase):
@@ -289,7 +310,7 @@ class FindingDeadAir(EditPageCase):
         self.page._on_find()
         self.pump(0.2)
         self.assertIsNone(self.page.plan)
-        self.assertIn("Cut gaps longer than", self.page.status_label.cget("text"))
+        self.assertIn("Cut when kills are further apart than", self.page.status_label.cget("text"))
         self.assertIn("needs a number", self.page.status_label.cget("text"))
         self.assertFalse(self.page._finding)
 
@@ -505,9 +526,9 @@ class CreatingTheEdit(EditPageCase):
         self.page._on_create()
         self.wait_for(lambda: "TIMELINE CREATED" in self.page.result_label.cget("text"), 20, "the timeline")
         self.assertIn("session", self.page.result_label.cget("text"))
-        infos = self.pool.calls[0][2]
-        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], segments)
-        self.assertEqual(self.pool.calls[0][1], "BF5 cut - session")
+        infos = self.pool.calls[1][1]
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(a, b + 1) for a, b in segments])
+        self.assertEqual(self.pool.calls[0], ("empty", "BF5 cut - session"))
         self.assertEqual(str(self.page.create_btn.cget("state")), "normal")
 
     def test_a_one_frame_per_join_difference_is_explained_calmly_not_as_a_failure(self):
@@ -588,7 +609,7 @@ class CreatingTheEdit(EditPageCase):
             self.page._on_create()
             gate.set()
             self.wait_for(lambda: "TIMELINE CREATED" in self.page.result_label.cget("text"), 20, "the timeline")
-        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips"], "built once")
+        self.assertEqual([c[0] for c in self.pool.calls], ["empty", "append"], "built once")
 
     def test_the_cut_list_is_saved_beside_the_other_results(self):
         self.load()
@@ -692,7 +713,7 @@ class RenderingTheVideo(EditPageCase):
         self.assertIn("session - cut.mp4", text)
         self.assertIn("MP4 / H.264", text)
         self.assertTrue(os.path.exists(os.path.join(self.render_dir, "session - cut.mp4")))
-        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips"], "one timeline built for it")
+        self.assertEqual([c[0] for c in self.pool.calls], ["empty", "append"], "one timeline built for it")
         self.assertEqual(self.project.render_calls, ["add", "start"])
         self.assertEqual(self.project.settings_seen[0]["TargetDir"], self.render_dir)
         self.assertTrue(self.page.show_folder_btn.winfo_ismapped())
@@ -720,7 +741,7 @@ class RenderingTheVideo(EditPageCase):
         self.pump(0.1)
         self.render()
         self.assertIn("VIDEO RENDERED", self.page.result_label.cget("text"))
-        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips"], "the render used the timeline already made")
+        self.assertEqual([c[0] for c in self.pool.calls], ["empty", "append"], "the render used the timeline already made")
 
     def test_changed_cuts_mean_a_fresh_timeline_not_the_stale_one(self):
         self.load()
@@ -730,7 +751,7 @@ class RenderingTheVideo(EditPageCase):
         self.page._built_segments = ((0, 10),)          # as if the timeline had been built from different cuts
         self.render()
         # built again (not reused): the name was taken, so Resolve refused it once and the second try got "(2)"
-        self.assertEqual([c[0] for c in self.pool.calls], ["from_clips", "from_clips", "from_clips"])
+        self.assertEqual([c[0] for c in self.pool.calls], ["empty", "append", "empty", "empty", "append"])
         self.assertIn("(2)", self.project.pool.timelines[-1].GetName())
 
     def test_the_progress_bar_and_percentage_show_while_it_renders(self):
@@ -842,6 +863,70 @@ class RenderingTheVideo(EditPageCase):
         self.assertEqual(file_size(5 * 1024 ** 2), "5.0 MB")
         self.assertEqual(file_size(3 * 1024 ** 3), "3.0 GB")
         self.assertEqual(file_size(5000 * 1024 ** 3), "5000.0 GB")
+
+
+class CutTheSceneButton(EditPageCase):
+    def press(self):
+        self.small_settings()
+        self.page.lead_min_var.set("5")
+        self.page.lead_max_var.set("6")
+        self.page.spin_btn.invoke()
+        self.wait_for(lambda: self.page.plan is not None, 60, "the cuts")
+        self.pump(0.3)
+
+    def test_the_rule_is_written_as_plain_steps_with_the_typed_numbers(self):
+        self.load()
+        self.page.lead_min_var.set("8")
+        self.page.lead_max_var.set("12")
+        steps = self.page.spin_words.cget("text")
+        for words in ("You get a kill", "reload your gun", "next good spin", "8 seconds before your next kill",
+                      "up to 12 seconds", "your best spin"):
+            self.assertIn(words, steps)
+        self.assertTrue(self.page.spin_words.winfo_ismapped(), "on show without pressing anything")
+
+    def test_the_eye_opens_more_information_inside_the_window(self):
+        self.load()
+        self.assertFalse(self.page.spin_eye.explanation.winfo_ismapped())
+        self.page.spin_eye.invoke()
+        self.pump(0.2)
+        self.assertTrue(self.page.spin_eye.explanation.winfo_ismapped())
+        self.assertIn("your ammo number going down", self.page.spin_eye.explanation.cget("text"))
+        self.dialogs.show_info.assert_not_called()
+
+    def test_it_is_off_until_there_are_kills_to_cut_around(self):
+        self.app.show_page("EDIT")
+        self.pump(0.2)
+        self.assertEqual(self.page.spin_btn.cget("state"), "disabled")
+        self.load()
+        self.assertEqual(self.page.spin_btn.cget("state"), "normal")
+
+    def test_it_fills_the_same_review_list_and_remembers_the_numbers(self):
+        self.load()
+        self.press()
+        self.assertTrue(self.page.plan.settings.spin)
+        self.assertTrue(self.page.summary_label.cget("text").startswith("Your way"))
+        shown = " ".join(self.texts(self.page.rows_frame))
+        self.assertIn("no reload seen", shown)
+        self.assertRegex(shown, r"next clip starts [56] s before kill #2")
+        self.assertEqual((load_config().edit_lead_min_seconds, load_config().edit_lead_max_seconds), (5.0, 6.0))
+        self.assertEqual(self.page.accept_btn.cget("state"), "normal")
+        self.assertEqual(self.page.spin_btn.cget("state"), "normal")
+
+    def test_find_dead_air_afterwards_is_the_usual_way_again(self):
+        self.load()
+        self.press()
+        self.find(accept=False)
+        self.wait_for(lambda: not self.page.plan.settings.spin, 60, "the usual search")
+        self.assertNotIn("Your way", self.page.summary_label.cget("text"))
+
+    def test_a_second_number_smaller_than_the_first_is_raised_to_it(self):
+        self.load()
+        self.small_settings()
+        self.page.lead_min_var.set("15")
+        self.page.lead_max_var.set("10")
+        settings = self.page._read_settings()
+        self.assertEqual((settings.lead_min_seconds, settings.lead_max_seconds), (15.0, 15.0))
+        self.assertEqual(self.page.lead_max_var.get(), "15")
 
 
 if __name__ == "__main__":

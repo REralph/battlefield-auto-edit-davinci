@@ -19,7 +19,7 @@ from resolve.resolve_controller import (
     find_timeline_by_name, render_timeline_to_file,
 )
 from tests import helpers
-from video import seam_finder
+from video import dead_air, seam_finder
 from video.dead_air import CutPlan, CutSettings, plan_cuts, read_seam_frames, write_cut_list
 
 FPS = 30.0
@@ -40,29 +40,61 @@ def plan_without_footage(events, frame_count, **settings):
 
 
 # ----------------------------------------------------------------------
-class TheFifteenSecondRule(unittest.TestCase):
+class TheSixteenSecondRule(unittest.TestCase):
     def cuts(self, events, **settings):
-        base = dict(min_gap_seconds=15, keep_after_seconds=3, keep_before_seconds=4, trim_start=False, trim_end=False)
+        base = dict(min_gap_seconds=16, keep_after_seconds=3, keep_before_seconds=4, trim_start=False, trim_end=False)
         base.update(settings)
         return plan_without_footage(events, 200 * 30, **base).cuts
 
-    def test_kills_fifteen_seconds_apart_or_closer_are_never_cut_apart(self):
-        for later in (15.0, 20.0, 24.9, 25.0):
+    def test_kills_sixteen_seconds_apart_or_closer_are_never_cut_apart(self):
+        for later in (15.0, 20.0, 25.9, 26.0):
             with self.subTest(later=later):
                 self.assertEqual(self.cuts([kill(1, 10, 11), kill(2, later, later + 1)]), [])
 
-    def test_further_apart_than_fifteen_seconds_the_quiet_middle_is_cut(self):
-        cuts = self.cuts([kill(1, 10, 11), kill(2, 26, 27)])
+    def test_further_apart_than_sixteen_seconds_the_quiet_middle_is_cut(self):
+        cuts = self.cuts([kill(1, 10, 11), kill(2, 27, 28)])
         self.assertEqual(len(cuts), 1)
-        self.assertEqual((cuts[0].removed_first, cuts[0].removed_last), (int(14 * FPS), int(22 * FPS) - 1))
+        self.assertEqual((cuts[0].removed_first, cuts[0].removed_last), (int(14 * FPS), int(23 * FPS) - 1))
 
     def test_the_distance_is_measured_bookmark_to_bookmark(self):
         """A skull that stays on screen a while does not make two kills 'closer' than their bookmarks are."""
         self.assertEqual(len(self.cuts([kill(1, 10, 15), kill(2, 28, 29)], keep_after_seconds=2, keep_before_seconds=2)), 1)
 
-    def test_a_new_setting_starts_at_fifteen_and_only_cut(self):
-        self.assertEqual((AppConfig().edit_min_gap_seconds, AppConfig().edit_mode, CutSettings().min_gap_seconds), (15.0, "cut_only", 15.0))
+    def test_a_new_setting_starts_at_sixteen_three_seconds_after_and_only_cut(self):
+        self.assertEqual((AppConfig().edit_min_gap_seconds, AppConfig().edit_mode, CutSettings().min_gap_seconds), (16.0, "cut_only", 16.0))
+        self.assertEqual((AppConfig().edit_keep_after_seconds, CutSettings().keep_after_seconds), (3.0, 3.0))
         self.assertEqual(AppConfig.from_dict({"edit_mode": "shred"}).edit_mode, "cut_only")
+
+
+class EveryPairOfKills(unittest.TestCase):
+    def plan(self, **settings):
+        base = dict(min_gap_seconds=16, keep_after_seconds=3, keep_before_seconds=13, trim_start=True, trim_end=True)
+        base.update(settings)
+        events = [kill(1, 40, 41), kill(2, 52, 53), kill(3, 69.5, 70), kill(4, 120, 121)]
+        return plan_without_footage(events, 200 * 30, **base)
+
+    def test_each_two_kills_in_a_row_say_how_far_apart_they_are_and_what_is_cut(self):
+        plan = self.plan()
+        self.assertEqual([(p.after_event, p.before_event, round(p.apart_seconds, 1)) for p in plan.pairs],
+                         [(1, 2, 12.0), (2, 3, 17.5), (3, 4, 50.5)])
+        close, no_room, cut = plan.pairs
+        self.assertIsNone(close.cut)
+        self.assertIn("16 s apart or closer", close.reason)
+        self.assertIsNone(no_room.cut)
+        self.assertIn("nothing left to cut after keeping 3 s", no_room.reason)
+        self.assertEqual((cut.cut.kind, cut.cut.after_event, cut.cut.before_event, cut.reason), ("gap", 3, 4, ""))
+        self.assertEqual(cut.cut.apart_seconds, cut.apart_seconds)
+        self.assertEqual(cut.cut.row_title, "Kill #3 → kill #4  ·  50 s apart")
+
+    def test_the_rows_run_in_the_order_of_the_recording_with_the_trims_at_each_end(self):
+        rows = self.plan().review_rows()
+        self.assertEqual([kind for kind, _ in rows], ["cut", "kept", "kept", "cut", "cut"])
+        self.assertEqual([rows[0][1].kind, rows[3][1].kind, rows[4][1].kind], ["start", "gap", "end"])
+
+    def test_the_pairs_are_there_even_when_nothing_is_cut(self):
+        plan = self.plan(min_gap_seconds=600, trim_start=False, trim_end=False)
+        self.assertEqual(plan.cuts, [])
+        self.assertEqual([kind for kind, _ in plan.review_rows()], ["kept", "kept", "kept"])
 
 
 class SettingsFromBeforeTheRule(unittest.TestCase):
@@ -71,16 +103,24 @@ class SettingsFromBeforeTheRule(unittest.TestCase):
         self.addCleanup(shutil.rmtree, directory, True)
         self.path = os.path.join(directory, "config.json")
 
-    def test_an_older_file_gets_the_new_fifteen_seconds_and_keeps_everything_else(self):
-        helpers.write_text(self.path, json.dumps({"edit_min_gap_seconds": 16, "edit_keep_after_seconds": 8, "edit_keep_before_seconds": 13, "marker_name": "Frag"}))
+    def numbers(self, saved):
+        helpers.write_text(self.path, json.dumps(saved))
         from data.config import load_config
         config = load_config(self.path)
-        self.assertEqual((config.edit_min_gap_seconds, config.edit_keep_after_seconds, config.edit_keep_before_seconds, config.marker_name), (15.0, 8.0, 13.0, "Frag"))
+        return (config.edit_min_gap_seconds, config.edit_keep_after_seconds, config.edit_keep_before_seconds,
+                config.edit_search_seconds, config.marker_name)
+
+    def test_an_older_file_gets_the_new_numbers_and_keeps_everything_else(self):
+        old = {"edit_min_gap_seconds": 20, "edit_keep_after_seconds": 8, "edit_keep_before_seconds": 13, "marker_name": "Frag"}
+        for version in ({}, {"edit_rules_version": 2}):
+            with self.subTest(version=version):
+                self.assertEqual(self.numbers({**old, "edit_search_seconds": 12, **version}), (16.0, 3.0, 13.0, 6.0, "Frag"))
 
     def test_a_number_chosen_after_the_change_is_kept(self):
         from data.config import load_config, save_config
-        save_config(AppConfig(edit_min_gap_seconds=40.0), self.path)
-        self.assertEqual(load_config(self.path).edit_min_gap_seconds, 40.0)
+        save_config(AppConfig(edit_min_gap_seconds=40.0, edit_keep_after_seconds=5.0), self.path)
+        config = load_config(self.path)
+        self.assertEqual((config.edit_min_gap_seconds, config.edit_keep_after_seconds), (40.0, 5.0))
 
 
 class SplitPieces(unittest.TestCase):
@@ -130,6 +170,372 @@ class CuttingMidTurn(unittest.TestCase):
         in_track = self.track(1000, [-0.5] * 20 + [0.0] * 20)
         seam = seam_finder.choose_seam(out_track, in_track, (0, 80), (1000, 1080))
         self.assertEqual(seam.description, "steady → steady")
+
+
+class ChoosingTheTurn(unittest.TestCase):
+    """Picking by hand, the fastest or the longest turn is used, half of it on each side of the cut."""
+    HZ = 60
+
+    def track(self, first_frame, seconds, turns, noise=0.0):
+        """`turns` = (start second, length, speed) within the stretch; + speed = turning left."""
+        n = int(round(seconds * self.HZ))
+        x = np.zeros(n, np.float32)
+        for start, length, speed in turns:
+            x[int(round(start * self.HZ)):int(round((start + length) * self.HZ))] = speed
+        if noise:
+            x += np.random.default_rng(1).normal(0.0, noise, n).astype(np.float32)
+        thumbs = np.tile(np.linspace(0.2, 0.8, 16 * 9 * 3, dtype=np.float32), (n, 1))
+        return seam_finder.WindowTrack(
+            frames=np.arange(first_frame, first_frame + n, dtype=np.int64), step_seconds=1 / self.HZ,
+            motion_x=x, motion_y=np.zeros(n, np.float32), response=np.ones(n, np.float32), thumbs=thumbs,
+        )
+
+    def choose(self, out_turns, in_turns, **kwargs):
+        out_track = self.track(0, 10, out_turns, **kwargs)
+        in_track = self.track(6000, 10, in_turns, **kwargs)
+        return seam_finder.choose_seam(out_track, in_track, (0, 599), (6000, 6599))
+
+    def at(self, seconds, first_frame=0):
+        return first_frame + seconds * self.HZ
+
+    def test_the_cut_is_half_way_through_both_turns(self):
+        seam = self.choose([(2.0, 0.8, 1.5)], [(5.0, 0.8, 1.5)])
+        self.assertEqual((seam.turn, seam.description), ("left", "turning left \u2192 turning left"))
+        self.assertAlmostEqual(seam.last_kept_frame, self.at(2.4), delta=5)
+        self.assertAlmostEqual(seam.first_kept_frame, self.at(5.4, 6000), delta=5)
+        self.assertAlmostEqual(seam.before_seconds, 0.4, delta=0.1)
+        self.assertAlmostEqual(seam.after_seconds, 0.4, delta=0.1)
+
+    def test_a_right_turn_is_carried_over_the_same_way(self):
+        seam = self.choose([(2.0, 0.8, -1.5)], [(5.0, 0.8, -1.5)])
+        self.assertEqual(seam.turn, "right")
+        self.assertLess(seam.out_velocity[0], 0)
+        self.assertLess(seam.in_velocity[0], 0)
+
+    def test_the_fastest_turn_wins_over_a_slow_one(self):
+        seam = self.choose([(1.0, 0.5, 0.6), (4.0, 0.5, 2.5)], [(2.0, 0.5, 2.5), (6.0, 0.5, 0.6)])
+        self.assertTrue(self.at(4.0) <= seam.last_kept_frame <= self.at(4.5), seam.last_kept_frame)
+        self.assertTrue(self.at(2.0, 6000) <= seam.first_kept_frame <= self.at(2.5, 6000), seam.first_kept_frame)
+        self.assertEqual(seam.turn_kind, "fast")
+
+    def test_the_longest_turn_wins_over_a_short_one(self):
+        seam = self.choose([(1.0, 0.3, 0.8), (4.0, 1.4, 0.8)], [(1.0, 1.4, 0.8), (6.0, 0.3, 0.8)])
+        self.assertTrue(self.at(4.0) <= seam.last_kept_frame <= self.at(5.4), seam.last_kept_frame)
+        self.assertTrue(self.at(1.0, 6000) <= seam.first_kept_frame <= self.at(2.4, 6000), seam.first_kept_frame)
+        self.assertEqual(seam.turn_kind, "long")
+
+    def test_a_turn_one_way_is_never_joined_to_a_turn_the_other_way(self):
+        seam = self.choose([(2.0, 0.8, 2.0)], [(5.0, 0.8, -2.0)])
+        self.assertEqual(seam.turn, "")
+
+    def test_a_whip_is_not_joined_to_a_slow_drift(self):
+        seam = self.choose([(2.0, 0.8, 4.0)], [(5.0, 0.8, 0.5)])
+        self.assertEqual(seam.turn, "")
+
+    def test_a_noisy_turn_with_unreadable_frames_is_still_one_turn(self):
+        track = self.track(0, 5, [(1.0, 1.0, 2.0)], noise=0.05)
+        track.response[75:79] = 0.0                       # blurred frames in the middle of the swing
+        track.motion_x[90] = -3.0                         # one glitch (a muzzle flash)
+        turns = seam_finder.find_turns(track)
+        self.assertEqual(len(turns), 1, turns)
+        self.assertAlmostEqual(turns[0].seconds, 1.0, delta=0.12)
+        self.assertEqual(turns[0].direction, 1)
+
+    def stretches(self, out_turns, in_turns, out_dead=(), in_dead=()):
+        """Two stretches with an ammo counter that is missing during the `*_dead` seconds."""
+        pair = []
+        for first_frame, turns, dead in ((0, out_turns, out_dead), (6000, in_turns, in_dead)):
+            track = self.track(first_frame, 10, turns)
+            track.ammo = np.zeros(len(track.frames), bool)
+            track.ammo[::15] = True
+            track.ammo[-1] = True
+            for start, end in dead:
+                track.ammo[int(start * self.HZ):int(end * self.HZ)] = False
+                if end >= 10.0:
+                    track.ammo[-1] = False
+            pair.append(track)
+        return seam_finder.choose_seam(pair[0], pair[1], (0, 599), (6000, 6599))
+
+    WEAK, STRONG = (0.6, 1.2), (1.0, 2.5)            # (seconds, speed) of two kinds of left turn
+
+    def test_the_cut_never_slides_past_your_death_to_reach_a_better_turn(self):
+        seam = self.stretches([(1.0, *self.WEAK), (6.0, *self.STRONG)], [(7.0, *self.STRONG)],
+                              out_dead=[(2.0, 5.0)])
+        self.assertEqual((seam.turn, seam.playing), ("left", True))
+        self.assertTrue(self.at(1.0) <= seam.last_kept_frame <= self.at(1.6), seam.last_kept_frame / self.HZ)
+
+    def test_nor_back_past_a_respawn_before_the_next_kill(self):
+        seam = self.stretches([(2.0, *self.STRONG)], [(1.0, *self.STRONG), (7.0, *self.WEAK)], in_dead=[(3.0, 6.5)])
+        self.assertTrue(self.at(7.0, 6000) <= seam.first_kept_frame <= self.at(7.6, 6000), seam.first_kept_frame)
+
+    def test_dead_where_the_quiet_part_starts_means_a_plain_cut_there(self):
+        seam = self.stretches([(2.0, *self.STRONG)], [(7.0, *self.STRONG)], out_dead=[(0.0, 10.0)])
+        self.assertEqual((seam.turn, seam.playing), ("", False))
+        self.assertLessEqual(seam.last_kept_frame, self.at(0.5), "no extra death screen is kept")
+        cut = dead_air.Cut(1, "gap", 1, 2, 100, 900, 30.0, seam=seam)
+        self.assertIn("death or spawn screen", cut.seam_text)
+
+    def test_losing_the_counter_for_a_moment_is_not_a_death(self):
+        seam = self.stretches([(1.0, *self.WEAK), (6.0, *self.STRONG)], [(7.0, *self.STRONG)],
+                              out_dead=[(3.0, 4.5)])                       # a weapon switch
+        self.assertTrue(self.at(6.0) <= seam.last_kept_frame <= self.at(7.0), seam.last_kept_frame / self.HZ)
+
+    def test_footage_with_no_ammo_counter_at_all_still_uses_turns(self):
+        seam = self.stretches([(2.0, *self.STRONG)], [(7.0, *self.STRONG)],
+                              out_dead=[(0.0, 10.0)], in_dead=[(0.0, 10.0)])
+        self.assertEqual((seam.turn, seam.playing), ("left", True))
+
+    def test_a_twitch_is_not_a_turn(self):
+        self.assertEqual(seam_finder.find_turns(self.track(0, 5, [(1.0, 0.1, 3.0), (3.0, 2.0, 0.2)])), [])
+
+    def test_the_row_says_how_the_join_was_made(self):
+        cut = dead_air.Cut(1, "gap", 1, 2, 100, 900, 30.0, seam=self.choose([(2.0, 0.8, 2.5)], [(5.0, 0.8, 2.5)]))
+        self.assertIn("cut mid-way through a fast, long turn", cut.seam_text)
+        cut.seam = self.choose([], [])
+        self.assertIn("no turn to cut on nearby", cut.seam_text)
+
+
+class SkippingADeathScreen(unittest.TestCase):
+    """The next clip must not open on a death / downed / spawn screen. The ammo counter says which it is."""
+
+    class Footage:
+        """Stands in for a video: every frame is just its own number."""
+
+        def __init__(self):
+            self.at = 0
+
+        def set(self, _property, frame):
+            self.at = int(frame)
+
+        def grab(self):
+            self.at += 1
+            return True
+
+        def read(self):
+            self.at += 1
+            return True, self.at - 1
+
+    def move(self, dead, starts=20.0, kill_at=33.0, **settings):
+        """`dead` = (from, to) seconds without a counter. Returns the cut (30 fps) that ends where the clip starts."""
+        cut = dead_air.Cut(1, "gap", 1, 2, 300, int(starts * 30) - 1, 30.0)
+        reading = lambda frame: None if any(a <= frame / 30.0 < b for a, b in dead) else (30, 90)
+        with mock.patch.object(dead_air, "read_ammo", reading):
+            dead_air._past_death_screen(
+                cut, kill(2, kill_at, kill_at + 1), self.Footage(), 30.0,
+                CutSettings(keep_before_seconds=13, **settings), None)
+        return cut
+
+    def test_playing_where_the_clip_starts_changes_nothing(self):
+        cut = self.move(dead=[(24, 30)])                 # a death later in the run-up stays: it is part of the story
+        self.assertEqual((cut.removed_last, cut.skipped_death_seconds), (599, None))
+
+    def test_the_clip_starts_once_you_are_back_in(self):
+        cut = self.move(dead=[(15, 24)])
+        self.assertAlmostEqual(cut.skipped_death_seconds, 4.0, delta=0.5)
+        # up to 6 s further for a turn to be found, but 4 s of run-up before the kill at 33 s is left
+        self.assertAlmostEqual((cut.removed_last + 1) / 30.0, 29.0, delta=0.3)
+
+    def test_back_only_just_before_the_kill_it_starts_right_there(self):
+        cut = self.move(dead=[(15, 31)])
+        self.assertAlmostEqual((cut.removed_last + 1) / 30.0, 31.0, delta=0.3)
+
+    def test_going_down_again_is_never_where_the_clip_starts(self):
+        cut = self.move(dead=[(15, 22), (23.5, 28)])
+        self.assertTrue(22.0 <= (cut.removed_last + 1) / 30.0 <= 23.5, (cut.removed_last + 1) / 30.0)
+
+    def test_a_counter_never_seen_changes_nothing(self):
+        cut = self.move(dead=[(0, 99)])                  # another HUD, or a vehicle all the way to the kill
+        self.assertEqual((cut.removed_last, cut.skipped_death_seconds), (599, None))
+
+    def test_the_row_and_the_cut_list_say_so(self):
+        cut = self.move(dead=[(15, 24)])
+        self.assertIn("starts when you are back in", cut.death_text)
+        plan = dead_air.CutPlan("v.mkv", 30.0, 1200, CutSettings(), [cut])
+        self.assertIn("back in", dead_air.cut_list_rows(plan)[0]["death_screen"])
+
+
+class CountingShots(unittest.TestCase):
+    """"Still gunfire happening" is read from the number in your gun going down."""
+
+    def shots(self, *readings):
+        """(rounds, spare) a quarter of a second apart; the positions counted as a shot."""
+        n = len(readings)
+        track = seam_finder.WindowTrack(
+            frames=np.arange(n, dtype=np.int64), step_seconds=0.25, motion_x=np.zeros(n, np.float32),
+            motion_y=np.zeros(n, np.float32), response=np.ones(n, np.float32), thumbs=np.zeros((n, 3), np.float32),
+            rounds=np.array([r for r, _ in readings], np.int32), spare=np.array([s for _, s in readings], np.int32),
+        )
+        return seam_finder.shot_frames(track)
+
+    def test_a_burst_and_a_single_shot_count(self):
+        self.assertEqual(self.shots((31, 125), (28, 125), (23, 125), (23, 125)), [1, 2])
+        self.assertEqual(self.shots((5, -1), (4, -1)), [1])
+        self.assertEqual(self.shots((4, 40), (3, 40)), [1], "a bolt-action rifle near the end of its clip")
+
+    def test_changing_weapon_and_throwing_a_gadget_do_not(self):
+        self.assertEqual(self.shots((31, 155), (1, 1), (1, 1)), [])
+        self.assertEqual(self.shots((1, 2), (0, 2)), [])
+        self.assertEqual(self.shots((3, 12), (1, 1)), [])
+
+    def test_a_number_misread_once_does_not(self):
+        self.assertEqual(self.shots((31, 125), (27, 125), (31, 125)), [])
+
+
+class CutTheSceneRules(unittest.TestCase):
+    """CUT THE SCENE: leave after the reload on the next good spin; come back 10 to 15 s before the next kill, earlier
+    while shooting, on the best spin. The footage is described instead of filmed: spins, reloads, shots, deaths."""
+    RATE = 30.0
+
+    class Footage:
+        def __init__(self, *_args):
+            self.at = 0
+
+        def isOpened(self):
+            return True
+
+        def release(self):
+            pass
+
+        def set(self, _property, frame):
+            self.at = int(frame)
+
+        def grab(self):
+            self.at += 1
+            return True
+
+        def read(self):
+            self.at += 1
+            return True, self.at - 1
+
+    def plan(self, kills, spins=(), reload=None, shooting=(), dead=(), seconds=200, **settings):
+        """`spins` = (start, length, speed; + = left); `shooting` and `dead` = (from, to), all in seconds."""
+        rate = self.RATE
+
+        def reading(frame):
+            at = frame / rate
+            if any(a <= at < b for a, b in dead):
+                return None
+            fired = sum(int((min(at, b) - a) * 4) for a, b in shooting if at > a)
+            return 100 - fired, 200
+
+        def window(_capture, first, last, fps, _cancel=None):
+            frames = np.arange(max(0, int(first)), int(last) + 1, dtype=np.int64)
+            times, n = frames / fps, len(frames)
+            x = np.zeros(n, np.float32)
+            for start, length, speed in spins:
+                x[(times >= start) & (times < start + length)] = speed
+            rounds = np.full(n, -1, np.int32)
+            for k, frame in enumerate(frames):
+                if frame % 8 == 0 and reading(frame) is not None:
+                    rounds[k] = reading(frame)[0]
+            return seam_finder.WindowTrack(
+                frames=frames, step_seconds=1 / fps, motion_x=x, motion_y=np.zeros(n, np.float32),
+                response=np.ones(n, np.float32),
+                thumbs=np.tile(np.linspace(0.2, 0.8, 16 * 9 * 3, dtype=np.float32), (n, 1)),
+                ammo=rounds >= 0, rounds=rounds, spare=np.where(rounds >= 0, 200, -1),
+            )
+
+        def reloaded(_capture, fps, first, last, not_before=0, should_cancel=None):
+            if reload is None or not max(first, not_before) <= reload * fps <= last:
+                return None
+            return int(reload * fps)
+
+        base = dict(spin=True, min_gap_seconds=16, keep_after_seconds=3, trim_start=False, trim_end=False)
+        base.update(settings)
+        events = [kill(n, at, at + 1) for n, at in enumerate(kills, 1)]
+        with mock.patch.object(dead_air, "measure_window", window), mock.patch.object(dead_air, "find_reload", reloaded), \
+                mock.patch.object(dead_air, "read_ammo", reading), \
+                mock.patch.object(dead_air.cv2, "VideoCapture", self.Footage):
+            return plan_cuts(events, "described.mp4", rate, int(seconds * rate), CutSettings(**base))
+
+    def leaves(self, cut):
+        return cut.removed_first / self.RATE
+
+    def returns(self, cut):
+        return (cut.removed_last + 1) / self.RATE
+
+    SPINS = [(15.0, 0.8, 2.0), (24.0, 0.8, 2.0), (28.0, 1.4, 3.0), (47.0, 0.8, 2.0)]
+
+    def test_it_leaves_on_the_next_spin_after_the_reload_not_a_better_one_later(self):
+        cut = self.plan([10, 60], self.SPINS, reload=20).cuts[0]
+        self.assertTrue(24.0 <= self.leaves(cut) <= 24.8, self.leaves(cut))
+        self.assertEqual((cut.reload_seconds, cut.seam.turn), (20.0, "left"))
+
+    def test_a_spin_before_the_reload_is_never_used(self):
+        cut = self.plan([10, 60], self.SPINS, reload=26).cuts[0]
+        self.assertGreater(self.leaves(cut), 26.0)
+
+    def test_it_comes_back_ten_to_fifteen_seconds_before_the_kill_on_the_spin_there(self):
+        cut = self.plan([10, 60], self.SPINS, reload=20).cuts[0]
+        self.assertTrue(47.0 <= self.returns(cut) <= 47.8, self.returns(cut))
+        self.assertAlmostEqual(cut.lead_seconds, 60 - self.returns(cut), delta=0.05)
+        self.assertFalse(cut.shooting)
+        self.assertIn("next clip starts 13 s before kill #2", cut.lead_text)
+
+    def test_shooting_brings_the_next_clip_in_earlier(self):
+        cut = self.plan([10, 60], [(24.0, 0.8, 2.0)], reload=20, shooting=[(48, 52)]).cuts[0]
+        self.assertTrue(cut.shooting)
+        self.assertTrue(45.0 <= self.returns(cut) <= 48.0, self.returns(cut))
+        self.assertIn("you were shooting", cut.lead_text)
+
+    def test_it_never_comes_back_more_than_fifteen_seconds_before(self):
+        cut = self.plan([10, 60], [(24.0, 0.8, 2.0)], reload=20, shooting=[(40, 52)]).cuts[0]
+        self.assertGreaterEqual(self.returns(cut), 45.0)
+        self.assertLessEqual(self.returns(cut), 46.0)
+
+    def test_the_two_numbers_can_be_changed(self):
+        cut = self.plan([10, 60], [(24.0, 0.8, 2.0)], reload=20, lead_min_seconds=5, lead_max_seconds=6).cuts[0]
+        self.assertTrue(54.0 <= self.returns(cut) <= 55.0, self.returns(cut))
+
+    def test_dead_or_spawning_then_it_comes_back_when_you_are_playing(self):
+        cut = self.plan([10, 60], [(24.0, 0.8, 2.0)], reload=20, dead=[(38, 53)]).cuts[0]
+        self.assertAlmostEqual(self.returns(cut), 53.0, delta=1.3)
+        self.assertGreaterEqual(self.returns(cut), 52.9)
+        self.assertIn("back in", cut.lead_text)
+
+    def test_with_no_reload_it_still_cuts_on_the_next_spin(self):
+        cut = self.plan([10, 60], self.SPINS).cuts[0]
+        self.assertIsNone(cut.reload_seconds)
+        self.assertTrue(15.0 <= self.leaves(cut) <= 15.8, self.leaves(cut))
+
+    def test_a_spin_with_no_partner_is_still_the_one_left_on(self):
+        cut = self.plan([10, 60], [(24.0, 0.8, 2.0), (47.0, 0.8, -2.0)], reload=20).cuts[0]
+        self.assertEqual((cut.seam.turn, cut.seam.out_spin), ("", "left"))
+        self.assertTrue(24.0 <= self.leaves(cut) <= 24.8, self.leaves(cut))
+        self.assertIn("cut on your spin to the left", cut.seam_text)
+
+    def test_the_camera_swinging_as_you_go_down_is_not_a_spin(self):
+        cut = self.plan([10, 60], [(18.2, 0.8, 3.0), (47.0, 0.8, 3.0)], dead=[(18, 30)]).cuts[0]
+        self.assertLess(self.leaves(cut), 18.0)
+        self.assertEqual((cut.seam.turn, cut.seam.out_spin), ("", ""))
+
+    def test_a_reload_that_leaves_nothing_to_cut_means_no_cut_and_says_why(self):
+        plan = self.plan([10, 40], reload=29)
+        self.assertEqual(plan.cuts, [])
+        self.assertIsNone(plan.pairs[0].cut)
+        self.assertIn("after your reload there is nothing left to cut", plan.pairs[0].reason)
+
+    def test_the_cuts_are_numbered_without_holes(self):
+        plan = self.plan([10, 40, 100], reload=29)
+        self.assertEqual([c.number for c in plan.cuts], [1])
+        self.assertIs(plan.pairs[1].cut, plan.cuts[0])
+
+    def test_the_start_of_the_recording_is_trimmed_the_same_way(self):
+        quiet = self.plan([40], trim_start=True).cuts[0]
+        self.assertAlmostEqual(self.returns(quiet), 30.0, delta=0.1)
+        busy = self.plan([40], shooting=[(28, 31)], trim_start=True).cuts[0]
+        self.assertTrue(25.0 <= self.returns(busy) <= 28.0, self.returns(busy))
+
+    def test_the_end_of_the_recording_waits_for_the_reload(self):
+        cut = self.plan([40], reload=50, trim_end=True).cuts[0]
+        self.assertAlmostEqual(self.leaves(cut), 50.8, delta=0.1)
+
+    def test_the_cut_list_says_when_the_next_clip_starts(self):
+        plan = self.plan([10, 60], self.SPINS, reload=20)
+        self.assertIn("before kill #2", dead_air.cut_list_rows(plan)[0]["next_clip"])
+
+    def test_close_kills_are_still_never_cut_apart(self):
+        self.assertEqual(self.plan([10, 25], self.SPINS).cuts, [])
 
 
 class QuietPiecesInResolve(unittest.TestCase):
@@ -253,7 +659,7 @@ class PlanningTests(unittest.TestCase):
 
     def test_a_damaged_config_falls_back_to_the_edit_defaults(self):
         config = AppConfig.from_dict({"edit_min_gap_seconds": "soon", "edit_keep_after_seconds": 1e12, "edit_trim_start": "yes"})
-        self.assertEqual(config.edit_min_gap_seconds, 15.0)
+        self.assertEqual(config.edit_min_gap_seconds, 16.0)
         self.assertEqual(config.edit_keep_after_seconds, 120.0)
         self.assertTrue(config.edit_trim_start)
 
@@ -275,10 +681,10 @@ class SeamTests(unittest.TestCase):
         cls.dir = tempfile.mkdtemp(prefix="bf5_seam_")
         cls.addClassCleanup(shutil.rmtree, cls.dir, True)
 
-        # The camera: turns LEFT until 7.9 s, then RIGHT until 11 s, then still until 44 s, then turns
+        # The camera: turns LEFT until 7.5 s, then RIGHT until 11 s, then still until 44 s, then turns
         # RIGHT until 47.5 s, then LEFT. (pan < 0 = left.) Two kills: one at 5 s, one at 52 s.
         def pan(t):
-            if t < 7.9:
+            if t < 7.5:
                 return -3.0
             if t < 11.0:
                 return 3.0
@@ -352,6 +758,30 @@ class SeamTests(unittest.TestCase):
         self.assertEqual(cut.removed_first, cut.seam.last_kept_frame + 1)
         self.assertEqual(cut.removed_last, cut.seam.first_kept_frame - 1)
         self.assertIn("\u2192", cut.seam_text)
+
+    def test_a_turn_further_off_is_found_by_looking_wider(self):
+        path = os.path.join(self.dir, "far.avi")
+        # nothing but a still camera near the two ends; a left turn 6 s past the start and 6 s before the end
+        helpers.write_motion_clip(
+            path, 60, lambda t: -3.0 if 14.0 <= t < 15.2 or 42.0 <= t < 43.2 else 0.0, fps=FPS)
+        capture = cv2.VideoCapture(path)
+        self.addCleanup(capture.release)
+        near = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), int(3 * FPS))
+        self.assertEqual(near.turn, "")
+        wide = seam_finder.find_seam(capture, FPS, int(8 * FPS), int(49 * FPS), int(3 * FPS),
+                                     wider_frames=int(12 * FPS))
+        self.assertEqual(wide.turn, "left")
+        self.assertTrue(14.0 * FPS <= wide.last_kept_frame <= 15.2 * FPS, wide.last_kept_frame / FPS)
+        self.assertTrue(42.0 * FPS <= wide.first_kept_frame <= 43.2 * FPS, wide.first_kept_frame / FPS)
+
+    def test_measuring_in_two_pieces_gives_the_same_numbers_as_in_one(self):
+        capture = self.open()
+        whole = seam_finder.measure_window(capture, int(6 * FPS), int(12 * FPS), FPS)
+        first = seam_finder.measure_window(capture, int(6 * FPS), int(9 * FPS), FPS)
+        second = seam_finder.measure_window(capture, int(9 * FPS) - 2, int(12 * FPS), FPS)
+        joined = seam_finder._joined(first, second)
+        np.testing.assert_array_equal(joined.frames, whole.frames)
+        np.testing.assert_allclose(joined.motion_x[1:], whole.motion_x[1:], atol=0.02)
 
     def test_a_fade_to_black_is_never_chosen_as_the_join(self):
         path = os.path.join(self.dir, "fade.avi")
@@ -452,12 +882,15 @@ class FakeCurrentTimeline:
 
 
 class FakeMediaPool:
-    def __init__(self, root, from_clips="ok", existing_names=(), append_ok=True, off_by=0, verify_fails=False,
-                 import_mode="ok"):
+    """Behaves as Resolve 21 was seen to: `endFrame` is exclusive, and CreateTimelineFromClips keeps only the first of
+    several pieces of one recording."""
+
+    def __init__(self, root, existing_names=(), append_ok=True, off_by=0, verify_fails=False, import_mode="ok",
+                 batch_limit=None):
         self.root = root
         self.import_mode = import_mode          # "ok" | "refuses" | "raises"
         self.imports = []                       # the path lists ImportMedia was asked for
-        self.from_clips = from_clips            # "ok" | "raises" | "none"
+        self.batch_limit = batch_limit          # AppendToTimeline takes only this many of one call
         self.existing = set(existing_names)
         self.append_ok = append_ok
         self.off_by = off_by                    # Resolve places this many frames fewer per clip
@@ -480,17 +913,12 @@ class FakeMediaPool:
         return clips
 
     def _build(self, infos, name="built"):
-        items = [FakeTimelineItem(i["mediaPoolItem"], i["endFrame"] - i["startFrame"] + 1 - self.off_by) for i in infos]
+        items = [FakeTimelineItem(i["mediaPoolItem"], i["endFrame"] - i["startFrame"] - self.off_by) for i in infos]
         return FakeBuiltTimeline(RuntimeError if self.verify_fails else items, name)
 
     def CreateTimelineFromClips(self, name, infos):
         self.calls.append(("from_clips", name, infos))
-        if self.from_clips == "raises":
-            raise AttributeError("not in this Resolve build")
-        if self.from_clips == "none" or name in self.existing:
-            return None
-        self.existing.add(name)
-        timeline = self._build(infos, name)
+        timeline = self._build(infos[:1], name)
         self.timelines.append(timeline)
         return timeline
 
@@ -507,7 +935,11 @@ class FakeMediaPool:
         self.calls.append(("append", infos))
         if not self.append_ok:
             return []
-        self.current._items = self._build(infos)._items
+        built = self._build(infos[:self.batch_limit])._items
+        if built is RuntimeError:
+            self.current._items = RuntimeError
+        else:
+            self.current._items.extend(built)
         return [object()] * len(infos)
 
 
@@ -617,9 +1049,10 @@ class ResolveCutTests(unittest.TestCase):
         self.assertIsInstance(result, CutTimelineResult)
         self.assertTrue(result.verified)
         self.assertEqual((result.placed_clips, result.placed_frames), (3, 600 + 600 + 300))
-        kind, name, infos = pool.calls[0]
-        self.assertEqual((kind, name), ("from_clips", "BF5 cut - game"))
-        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], self.segments)
+        self.assertEqual(pool.calls[0], ("empty", "BF5 cut - game"))
+        kind, infos = pool.calls[1]
+        self.assertEqual(kind, "append")
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(a, b + 1) for a, b in self.segments])
         self.assertTrue(all(i["mediaPoolItem"] is self.clip for i in infos))
 
     def test_the_source_clip_is_found_on_the_current_timeline_first(self):
@@ -647,7 +1080,7 @@ class ResolveCutTests(unittest.TestCase):
         self.assertEqual(pool.imports, [[os.path.normpath(path)]])
         self.assertTrue(result.added_to_media_pool)
         self.assertTrue(result.verified)
-        self.assertTrue(all(i["mediaPoolItem"] is pool.root.clips[-1] for i in pool.calls[0][2]), "built from the new item")
+        self.assertTrue(all(i["mediaPoolItem"] is pool.root.clips[-1] for i in pool.calls[1][1]), "built from the new item")
 
     def test_it_is_added_only_once(self):
         path, project, pool = self.recording_outside_resolve()
@@ -705,15 +1138,30 @@ class ResolveCutTests(unittest.TestCase):
         result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "BF5 cut - game")
         self.assertEqual(result.timeline_name, "BF5 cut - game (3)")
 
-    def test_older_resolve_without_create_from_clips_uses_the_two_step_route(self):
-        project, pool = self.make(from_clips="raises")
+    def test_every_piece_is_appended_not_handed_to_create_from_clips_which_keeps_only_the_first(self):
+        project, pool = self.make()
         result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
         self.assertTrue(result.verified)
-        self.assertEqual([c[0] for c in pool.calls], ["from_clips", "empty", "append"])
+        self.assertEqual([c[0] for c in pool.calls], ["empty", "append"])
         self.assertEqual(len(project.set_current), 1, "the new timeline is made current before clips are appended")
 
+    def test_a_split_of_the_whole_recording_loses_no_frame_between_pieces(self):
+        project, pool = self.make()
+        pieces = [(0, 599), (600, 899), (900, 2999)]
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, pieces, "split", highlight=[False, True, False])
+        infos = pool.calls[1][1]
+        self.assertEqual([i["endFrame"] for i in infos[:-1]], [i["startFrame"] for i in infos[1:]])
+        self.assertEqual(result.placed_frames, 3000)
+        self.assertTrue(result.verified)
+
+    def test_pieces_resolve_leaves_out_of_one_go_are_added_one_at_a_time(self):
+        project, pool = self.make(batch_limit=1)
+        result = create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
+        self.assertEqual([c[0] for c in pool.calls], ["empty", "append", "append", "append"])
+        self.assertTrue(result.verified)
+
     def test_a_failed_append_is_reported_not_hidden(self):
-        project, _ = self.make(from_clips="raises", append_ok=False)
+        project, _ = self.make(append_ok=False)
         with self.assertRaises(ResolveCutError):
             create_cut_timeline(project, FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
 
@@ -733,8 +1181,8 @@ class ResolveCutTests(unittest.TestCase):
         short = FakeClip(self.SOURCE, frames=1500)
         pool = FakeMediaPool(FakeFolder([short]))
         result = create_cut_timeline(FakeCutProject(pool), FakeCurrentTimeline(), self.SOURCE, self.segments, "cut")
-        infos = pool.calls[0][2]
-        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(0, 599), (1200, 1499)])
+        infos = pool.calls[1][1]
+        self.assertEqual([(i["startFrame"], i["endFrame"]) for i in infos], [(0, 600), (1200, 1500)])
         self.assertEqual(result.expected_frames, 600 + 300)
 
 

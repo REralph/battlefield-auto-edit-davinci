@@ -26,6 +26,8 @@ from detectors.reference_profile import ReferenceProfile
 from video.video_probe import VideoMetadata, VideoOpenError, probe_video
 
 _ASPECT_MISMATCH_THRESHOLD = 0.05
+SEARCH_WIDTH_IN_SKULLS = 6         # the searched area is at least this many skull widths wide
+SEARCH_UP_IN_SKULLS = 3.5          # ... and reaches this many skull heights above the saved box
 
 
 @dataclass
@@ -188,6 +190,18 @@ class AppSession:
             self.video_capture.release()
             self.video_capture = None
 
+    def unload_video(self) -> None:
+        """No video loaded at all (calibration stays). Used when bookmarks are loaded for a recording that is not
+        there, so they are never shown against whichever other video happened to be open."""
+        self.release()
+        self.video_path = None
+        self.metadata = None
+        self.width = self.height = self.frame_count = self.current_frame = 0
+        self.fps = self.duration = self.current_timestamp = 0.0
+        self.current_image = None
+        self.is_loaded = False
+        self.load_error = None
+
     # ------------------------------------------------------------------
     # Calibration
     # ------------------------------------------------------------------
@@ -242,6 +256,20 @@ class AppSession:
             if ref_h > region_h or ref_w > region_w:
                 oversized.append(label)
         return oversized
+
+    def search_area(self, box, video_width: int):
+        """What bookmarking actually looks at: the saved box, grown to where a kill skull can be pushed. A score line
+        under a kill ("ENEMY HIT +172") moves the whole stack UP, and a second kill moves the skulls sideways. The
+        saved box is not changed, and a find outside it has to be a surer one (video/video_scanner.py)."""
+        if box is None or not self.reference_images or not video_width:
+            return box
+        sizes = [image.shape[:2] for _label, image in self.scaled_reference_templates()]
+        skull_height, skull_width = max(h for h, _w in sizes), max(w for _h, w in sizes)
+        x, y, w, h = box
+        top = max(0, y - int(skull_height * SEARCH_UP_IN_SKULLS))
+        wide = min(video_width, max(w, skull_width * SEARCH_WIDTH_IN_SKULLS))
+        left = max(0, min(video_width - wide, x + w // 2 - wide // 2)) if wide > w else x
+        return int(left), int(top), int(wide), int(y + h - top)
 
     def scaled_detection_region(self, video_width: int, video_height: int):
         """(region, aspect_mismatch) -- the saved detection_region scaled to a (possibly

@@ -14,7 +14,7 @@ from tests import helpers
 from tests.ui_base import UiTestCase
 from ui import skull_setup_panel
 from ui.main_window import COLORS
-from ui.skull_setup_panel import AREA_TAB, IMAGES_TAB, SkullSetupPanel
+from ui.skull_setup_panel import AREA_TAB, IMAGES_TAB, VIDEOS_TAB, SkullSetupPanel
 
 SHOT_W, SHOT_H = 1280, 720
 
@@ -71,18 +71,19 @@ class SetupPanelCase(UiTestCase):
 
 
 class TheDropDown(SetupPanelCase):
-    def test_it_sits_below_the_three_action_rows_and_opens_while_setup_is_missing(self):
+    def test_it_sits_above_the_action_rows_and_starts_shut(self):
         page = self.app.pages["BOOKMARKING"]
         self.assertIs(page.skull_setup, self.panel)
         self.assertTrue(self.panel.winfo_ismapped())
-        self.assertGreater(self.panel.winfo_rooty(), page.analyse_section.winfo_rooty())
-        self.assertGreater(self.panel.winfo_rooty(), page.resolve_section.winfo_rooty())
-        self.assertTrue(self.panel.section.expanded)
+        self.assertLess(self.panel.winfo_rooty(), page.analyse_section.winfo_rooty())
+        self.assertLess(self.panel.winfo_rooty(), page.resolve_section.winfo_rooty())
+        self.assertFalse(self.panel.section.expanded)
         self.assertEqual(self.panel.section.status_label.cget("text"), "needs setting up")
         self.assertEqual(self.panel.tabs.get(), IMAGES_TAB)
-        self.assertEqual(set(self.panel.tabs._buttons_dict), {IMAGES_TAB, AREA_TAB})
+        self.assertEqual(set(self.panel.tabs._buttons_dict), {IMAGES_TAB, AREA_TAB, VIDEOS_TAB})
 
     def test_the_second_tab_shows_the_screenshot_step_and_the_first_shows_the_images(self):
+        self.panel.expand()
         self.panel._select_tab(AREA_TAB)
         self.pump(0.1)
         self.assertTrue(self.panel.area_tab.winfo_ismapped())
@@ -103,15 +104,56 @@ class TheDropDown(SetupPanelCase):
 
     def test_the_header_can_be_clicked_open_and_shut(self):
         self.panel.section._on_click()
-        self.assertFalse(self.panel.section.expanded)
-        self.panel.section._on_click()
         self.assertTrue(self.panel.section.expanded)
+        self.panel.section._on_click()
+        self.assertFalse(self.panel.section.expanded)
 
     def test_expand_opens_it_on_the_requested_step(self):
         self.panel.section.set_expanded(False)
         self.panel.expand(AREA_TAB)
         self.assertTrue(self.panel.section.expanded)
         self.assertEqual(self.panel.tabs.get(), AREA_TAB)
+
+
+class StepThreeSkullVideos(SetupPanelCase):
+    def add_videos(self, *paths):
+        with mock.patch.object(skull_setup_panel.filedialog, "askopenfilenames", return_value=tuple(paths)):
+            self.panel._on_add_videos()
+        self.wait_for(lambda: not self.panel._watching, 60, "the videos to be watched")
+        self.pump(0.2)
+
+    def clip(self, name="kill.avi"):
+        frames = []
+        for i in range(90):
+            frame = helpers.noise_background((SHOT_H, SHOT_W, 3), i)
+            if 15 <= i < 75:
+                helpers.draw_skull(frame, 1000, 200, 44, helpers.GOLD_BGR, background=(5, 5, 5))
+            frames.append(frame)
+        return helpers.write_clip(os.path.join(self.files, name), frames, fps=30.0)
+
+    def set_up_steps_one_and_two(self):
+        self.add_images(self.make_image("Gold.png"))
+        self.upload_screenshot(self.make_screenshot())
+        self.drag_box(900, 100, 220, 200)
+
+    def test_without_the_first_two_steps_it_says_what_to_do(self):
+        with mock.patch.object(skull_setup_panel.filedialog, "askopenfilenames") as ask:
+            self.panel._on_add_videos()
+        ask.assert_not_called()
+        self.assertIn("steps 1 and 2", self.result_text(self.panel.videos_result))
+
+    def test_a_video_is_timed_listed_and_shown_in_the_header_and_can_be_removed(self):
+        self.set_up_steps_one_and_two()
+        self.add_videos(self.clip())
+        texts = self.texts(self.panel.video_list)
+        self.assertIn("✓ kill.avi", texts)
+        self.assertTrue(any("on screen for 2.0 s" in t for t in texts), texts)
+        self.assertIn("Learned from 1 video", self.result_text(self.panel.videos_result))
+        self.assertIn("skull stays 2.0 s", self.panel.section.status_label.cget("text"))
+        self.panel._on_remove_video("kill.avi")
+        self.pump(0.2)
+        self.assertIn("No skull videos yet.", self.texts(self.panel.video_list))
+        self.assertNotIn("skull stays", self.panel.section.status_label.cget("text"))
 
 
 class StepOneSkullImages(SetupPanelCase):

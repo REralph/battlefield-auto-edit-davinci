@@ -83,7 +83,7 @@ class AnalysePage(ctk.CTkFrame):
         )
         self.review_btn = devtools.dev_button(
             inner, self.app, colors, "REVIEW_MARKERS", "ANALYSE", "ANALYSIS_CONTROLS",
-            text="REVIEW MARKERS", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="REVIEW MARKERS", fg_color=colors["button"], hover_color=colors["button_hover"],
             command=lambda: self.app.show_page("PREVIEW"), state="disabled", pack_opts={"side": "right"},
         )
         self._render_ready_idle()
@@ -106,7 +106,7 @@ class AnalysePage(ctk.CTkFrame):
     def _start_button(self, row, text: str = "START BOOKMARKING"):
         return devtools.dev_button(
             row, self.app, self.colors, "ANALYSE_VIDEO", "ANALYSE", "ANALYSIS_CONTROLS",
-            text=text, fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text=text, fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             font=("Segoe UI", 14, "bold"), height=40, command=self._start_analysis, pack_opts={"side": "left"},
         )
 
@@ -132,7 +132,7 @@ class AnalysePage(ctk.CTkFrame):
             # Nothing uploaded yet: not an error, just the next step.
             devtools.dev_button(
                 row, self.app, self.colors, "GO_TO_UPLOAD", "ANALYSE", "ANALYSIS_CONTROLS",
-                text="GO TO UPLOAD", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                text="GO TO UPLOAD", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
                 font=("Segoe UI", 14, "bold"), height=40, command=lambda: self.app.show_page("UPLOAD"), pack_opts={"side": "left"},
             )
             self._status_text(row, "NO VIDEO YET -- drop a recording on the UPLOAD tab and it will open here.", self.colors["text_primary"])
@@ -142,13 +142,13 @@ class AnalysePage(ctk.CTkFrame):
         if readiness.state in ("VIDEO_LOAD_ERROR", "VIDEO_METADATA_ERROR"):
             devtools.dev_button(
                 row, self.app, self.colors, "RELOAD_VIDEO_ANALYSE", "ANALYSE", "ANALYSIS_CONTROLS",
-                text="RELOAD VIDEO", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                text="RELOAD VIDEO", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
                 font=("Segoe UI", 14, "bold"), height=40, command=self._on_reload_video, pack_opts={"side": "left"},
             )
         elif readiness.state == "CALIBRATION_ERROR":
             devtools.dev_button(
                 row, self.app, self.colors, "OPEN_SKULL_SETUP", "ANALYSE", "ANALYSIS_CONTROLS",
-                text="OPEN SKULL SETUP", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                text="OPEN SKULL SETUP", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
                 font=("Segoe UI", 14, "bold"), height=40, command=self._on_open_skull_setup, pack_opts={"side": "left"},
             )
             devtools.dev_button(
@@ -189,7 +189,11 @@ class AnalysePage(ctk.CTkFrame):
         row = self._clear_row()
         self._start_button(row, "BOOKMARK AGAIN")
         noun = "kill" if count == 1 else "kills"
-        self._status_text(row, f"✓ Finished -- {count} {noun} found", self.colors["success"], bold=True)
+        if self.app.loaded_bookmarks_from:
+            text = f"✓ Loaded {count} saved {noun}"
+        else:
+            text = f"✓ Finished -- {count} {noun} found"
+        self._status_text(row, text, self.colors["success"], bold=True)
         self._set_count(count)
 
     # ------------------------------------------------------------------

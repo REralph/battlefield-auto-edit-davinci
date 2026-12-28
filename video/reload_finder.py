@@ -32,6 +32,9 @@ AMMO_AREA = (0.888, 0.918, 0.956, 0.978)
 CELL = (174, 87)
 GUN_DIGITS = {"height": (32, 44), "top": (20, 28), "left": (0, 80)}        # the big number
 RESERVE_DIGITS = {"height": (15, 21), "top": (31, 37), "left": (86, 132)}  # the small, faint one beside it
+# In a tank or plane there is no reserve beside the number: it ends at the far right of the corner, which the
+# infantry gun's number never reaches.
+VEHICLE_DIGITS = {"height": GUN_DIGITS["height"], "top": GUN_DIGITS["top"], "left": (55, 140), "right": (140, 166)}
 GLYPH_SIZE = (20, 32)             # every digit shape is compared at this size (w, h)
 MIN_MATCH = 0.45                  # a shape less like every digit than this is not read
 SAMPLE_HZ = 4.0                   # readings per second of footage
@@ -93,6 +96,10 @@ def _digits(mask: np.ndarray, where: dict) -> Optional[str]:
             shapes.append((x, (labels[y:y + h, x:x + w] == index).astype(np.uint8)))
     if not 1 <= len(shapes) <= 3:
         return None
+    if "right" in where:                                 # the number must end where this counter's numbers end
+        ends = max(x + shape.shape[1] for x, shape in shapes)
+        if not where["right"][0] <= ends <= where["right"][1]:
+            return None
     text = ""
     for _x, shape in sorted(shapes, key=lambda item: item[0]):
         candidate = _shape(shape)
@@ -103,10 +110,8 @@ def _digits(mask: np.ndarray, where: dict) -> Optional[str]:
     return text
 
 
-def read_ammo(frame_bgr: np.ndarray) -> Optional[Reading]:
-    """(rounds in the gun, rounds in reserve or None) from a full video frame; None if the big number can't be read."""
-    if not _templates():
-        return None
+def _counter_corner(frame_bgr: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """(the counter's corner at CELL size, the same in HSV, where it is bright white); None for too small a picture."""
     height, width = frame_bgr.shape[:2]
     x0, y0, x1, y1 = AMMO_AREA
     corner = frame_bgr[int(height * y0):int(height * y1), int(width * x0):int(width * x1)]
@@ -116,6 +121,25 @@ def read_ammo(frame_bgr: np.ndarray) -> Optional[Reading]:
         corner = cv2.resize(corner, CELL, interpolation=cv2.INTER_AREA if corner.shape[1] > CELL[0] else cv2.INTER_CUBIC)
     hsv = cv2.cvtColor(corner, cv2.COLOR_BGR2HSV)
     white = ((hsv[..., 2] > 195) & (hsv[..., 1] < 70)).astype(np.uint8)
+    return corner, hsv, white
+
+
+def read_vehicle_ammo(frame_bgr: np.ndarray) -> Optional[int]:
+    """The big number on the tank or plane HUD, or None. Ask this before read_ammo: of a three-figure number there,
+    read_ammo sees only the first figure."""
+    found = _counter_corner(frame_bgr) if _templates() else None
+    if found is None:
+        return None
+    number = _digits(found[2], VEHICLE_DIGITS)
+    return None if number is None else int(number)
+
+
+def read_ammo(frame_bgr: np.ndarray) -> Optional[Reading]:
+    """(rounds in the gun, rounds in reserve or None) from a full video frame; None if the big number can't be read."""
+    found = _counter_corner(frame_bgr) if _templates() else None
+    if found is None:
+        return None
+    corner, hsv, white = found
     gun = _digits(white, GUN_DIGITS)
     if gun is None:
         return None

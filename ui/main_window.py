@@ -32,13 +32,16 @@ from typing import List, Optional
 import customtkinter as ctk
 
 import core.calibration_store as calibration_store
+import core.skull_videos as skull_videos
 import ui.app_icon as app_icon
 import ui.devtools as devtools
+import ui.me_look as me_look
 import ui.dialogs as dialogs
 from core import app_log
 from core.session import AppSession
 from data.config import AppConfig, load_config
 from data.detection import Event, SkullSighting
+from data import saved_bookmarks
 from data.export import AnalysisLogger, get_output_dir, write_csv, write_json, write_txt
 from resolve.resolve_controller import (
     ResolveConnectionError,
@@ -51,7 +54,9 @@ from ui.pages.preview_page import PreviewPage
 from ui.pages.settings_page import SettingsPage
 from ui.pages.bookmark_page import BookmarkPage
 from ui.pages.calibrate_page import CalibratePage
+from ui.pages.camera_page import CameraPage
 from ui.pages.edit_page import EditPage
+from ui.pages.short_page import ShortPage
 from ui.pages.upload_page import UploadPage
 from ui.window_perf import DeferredPageScaling, ResizeFreezer
 from video.video_probe import VideoOpenError, seconds_to_timecode
@@ -60,26 +65,21 @@ from video.video_scanner import scan as scan_video
 
 # The same look as the YouTube Short scheduler: CustomTkinter's dark-blue theme -- grey window, darker cards,
 # blue buttons, and a row of tabs across the top.
-COLORS = {
-    "bg": "#242424",
-    "panel": "#1A1A1A",
-    "panel_alt": "#2B2B2B",
-    "border": "#3A3A3A",
-    "text_primary": "#E5E5E5",
-    "text_secondary": "#A0A0A0",
-    "accent": "#1F6AA5",
-    "accent_hover": "#2A82C7",
-    "accent_dim": "#1B3A55",
-    "success": "#7FD17F",
-    "danger": "#E05A5A",
+COLORS = me_look.COLORS            # the look shared with the ME app (ui/me_look.py)
+
+# The tabs, in the order you work along them. CALIBRATION (the gear on BOOKMARKING) and PREVIEW (REVIEW MARKERS)
+# are pages too, but not tabs.
+NAV_ITEMS = ["UPLOAD", "BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "CAMERA", "SETTINGS"]
+_NAV_ICONS = {
+    "UPLOAD": "\U0001F4E4", "BOOKMARKING": "\U0001F516", "DELETE DEAD AIR": "\u2702\uFE0F",
+    "EDIT YOUTUBE SHORT": "\U0001F4F1", "CAMERA": "\U0001F4F7", "SETTINGS": "\u2699\uFE0F",
 }
 
-# The four tabs, in the order you work down them. CALIBRATION (the gear on BOOKMARKING) and PREVIEW (REVIEW MARKERS)
-# are pages too, but not tabs.
-NAV_ITEMS = ["UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"]
-
-# Names the app and its tests used before the tabs were split: each still opens the page that replaced it.
-_PAGE_ALIASES = {"WORKFLOW": "BOOKMARKING", "ANALYSE": "BOOKMARKING", "EDIT": "EDITING", "CALIBRATE": "CALIBRATION"}
+# Names the app and its tests used before the tabs were split or renamed: each still opens the page that replaced it.
+_PAGE_ALIASES = {
+    "WORKFLOW": "BOOKMARKING", "ANALYSE": "BOOKMARKING", "EDIT": "DELETE DEAD AIR", "EDITING": "DELETE DEAD AIR",
+    "EDIT NORMAL VIDEO": "DELETE DEAD AIR", "SHORT": "EDIT YOUTUBE SHORT", "CALIBRATE": "CALIBRATION",
+}
 
 
 class _PageRegistry(dict):
@@ -109,6 +109,12 @@ _MSG_VIDEO_LOAD_ERROR = "video_load_error"
 _MSG_CALL = "call"  # run a callable on the main thread (see MainWindow.post_to_main)
 
 _REF_CODES_TICK_MS = 15_000  # how often the REF CODES countdown refreshes / checks its deadline
+
+
+def _same_file(first: Optional[str], second: Optional[str]) -> bool:
+    if not first or not second:
+        return False
+    return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
 
 
 def _format_remaining(seconds: float) -> str:
@@ -151,6 +157,8 @@ class MainWindow:
         calibration_store.load_into(self.session)
 
         self.output_dir: Optional[str] = None
+        self.loaded_bookmarks_from: Optional[str] = None   # the saved folder the current kills were loaded from
+        self._pending_saved: Optional[saved_bookmarks.SavedBookmarks] = None   # waiting for its video to open
         self.logger: Optional[AnalysisLogger] = None
         self._video_loading = False
 
@@ -170,7 +178,7 @@ class MainWindow:
         self._sending_markers = False
         self._reported_handler_errors: set = set()
 
-        # The BOOKMARKING / EDITING tabs read this to decide whether there is anything to work with:
+        # The BOOKMARKING / DELETE DEAD AIR tabs read this to decide whether there is anything to work with:
         # "done"/"active" -- real state only: True only once a scan has actually finished
         # (regardless of how many markers it found), reset False the moment a new video loads
         # or a new scan starts, never left stale from a previous run.
@@ -191,6 +199,7 @@ class MainWindow:
 
         self.pages: dict = {}
         self.nav_buttons: dict = {}
+        self.camera_manual_file: Optional[str] = None     # a camera file picked by hand on CAMERA (this run only)
         self.current_page_name = "UPLOAD"
 
         # Reference codes (the REF CODES switch, top right): in memory only -- off at every start and
@@ -224,7 +233,7 @@ class MainWindow:
     def shutdown(self) -> None:
         """Cancel this window's own repeating timers (queue polling, the REF CODES countdown) so nothing
         is left scheduled against a window that is about to be destroyed. Safe to call twice."""
-        for page in self.pages.values():          # pages with their own timers/threads (EDITING: playback + search)
+        for page in self.pages.values():          # pages with their own timers/threads (DELETE DEAD AIR: playback + search)
             stop = getattr(page, "shutdown", None)
             if callable(stop):
                 stop()
@@ -288,6 +297,8 @@ class MainWindow:
     # Shell / navigation
     # ------------------------------------------------------------------
     def _build_shell(self) -> None:
+        me_look.apply_theme()
+        self.root.configure(fg_color=COLORS["bg"])
         self._build_nav_bar()
         self._build_notice_bar()
 
@@ -303,12 +314,16 @@ class MainWindow:
         self._screens = {
             "UPLOAD": self.upload_page,
             "BOOKMARKING": self.bookmark_page,
-            "EDITING": EditPage(self.content_frame, self, COLORS),
+            "DELETE DEAD AIR": EditPage(self.content_frame, self, COLORS),
+            "EDIT YOUTUBE SHORT": ShortPage(self.content_frame, self, COLORS),
+            "CAMERA": CameraPage(self.content_frame, self, COLORS),
             "SETTINGS": SettingsPage(self.content_frame, self, COLORS),
             "CALIBRATION": CalibratePage(self.content_frame, self, COLORS),  # the gear on BOOKMARKING, not a tab
             "PREVIEW": PreviewPage(self.content_frame, self, COLORS),        # REVIEW MARKERS, not a tab
         }
         self.pages = _PageRegistry(self._screens)
+        for screen in self._screens.values():
+            me_look.split_sections(screen)        # a neon line under each section
         self._visible_page = None
         self._page_scaling = DeferredPageScaling(self.root, self._screens, lambda: self._visible_page)
         self._page_scaling.install()
@@ -317,22 +332,20 @@ class MainWindow:
         self.show_page("UPLOAD")
 
     def _build_nav_bar(self) -> None:
-        header = ctk.CTkFrame(self.root, fg_color=COLORS["panel"], corner_radius=0, height=56)
+        header = ctk.CTkFrame(self.root, fg_color=COLORS["bg"], corner_radius=0, height=76)
         header.pack(fill="x", side="top")
         header.pack_propagate(False)
+        me_look.NeonLine(self.root).pack(fill="x", side="top")
 
+        picture = me_look.logo("BF5")
         ctk.CTkLabel(
-            header, text="BF5 EDIT TOOL", font=("Segoe UI", 15, "bold"), text_color=COLORS["text_primary"]
-        ).pack(side="left", padx=(20, 24))
-
-        # The tab row: the same segmented tabs the YouTube Short scheduler uses.
-        self.nav_tabs = ctk.CTkSegmentedButton(
-            header, values=NAV_ITEMS, command=self.show_page, height=36, font=("Segoe UI", 13, "bold"),
-            selected_color=COLORS["accent"], selected_hover_color=COLORS["accent_hover"],
-            unselected_color=COLORS["panel_alt"], unselected_hover_color=COLORS["border"],
+            header, text="" if picture else "BF5", image=picture, font=("Segoe UI", 20, "bold"),
             text_color=COLORS["text_primary"],
-        )
-        self.nav_tabs.pack(side="left", pady=10)
+        ).pack(side="left", padx=(12, 14))
+
+        # The tab row: an icon over a word, like the ME app's.
+        self.nav_tabs = me_look.MeTabs(header, NAV_ITEMS, _NAV_ICONS, self.show_page)
+        self.nav_tabs.pack(side="left", pady=(6, 10))
         self.nav_buttons = dict(self.nav_tabs._buttons_dict)
         for name, btn in self.nav_buttons.items():
             # The tab's reference code sits on the button itself (an overlay: no layout space).
@@ -341,7 +354,7 @@ class MainWindow:
         # Top right: the REF CODES switch (+ how long until it turns itself off). Packed on the right
         # of the header, so the title and tabs on the left never move when it changes.
         ref_box = ctk.CTkFrame(header, fg_color="transparent")
-        ref_box.pack(side="right", fill="y", padx=(0, 18))
+        ref_box.pack(side="right", fill="y", padx=(0, 18), pady=4)
         self.ref_codes_switch = ctk.CTkSwitch(
             ref_box, text="", width=40, variable=self.ref_codes_var, progress_color=COLORS["accent"],
             command=lambda: self.set_reference_codes(self.ref_codes_var.get()),
@@ -485,6 +498,7 @@ class MainWindow:
             self._visible_page = page
             page.place(relx=0, rely=0, relwidth=1, relheight=1)
             self._page_scaling.apply_pending(page)
+            self.root.after_idle(lambda shown=page: me_look.split_sections(shown))
         if hasattr(page, "on_show"):
             page.on_show()
         elif hasattr(page, "refresh"):
@@ -525,6 +539,7 @@ class MainWindow:
                 size=f"{meta.width}x{meta.height}", megabytes=round(meta.file_size_bytes / 1_000_000),
             )
         self.output_dir = None
+        self.loaded_bookmarks_from = None
         self.events = []
         self.selected_index = None
         self.follow_live = True
@@ -534,6 +549,10 @@ class MainWindow:
         video_section = self.video_section
         if hasattr(video_section, "on_video_loaded"):
             video_section.on_video_loaded()
+        saved, self._pending_saved = self._pending_saved, None
+        if saved is not None and saved.video_path == path:
+            self._apply_saved_bookmarks(saved)
+            return
         # The video is in: straight on to the next tab, so dropping a recording is all the first tab ever asks for.
         # (Only when the load started from UPLOAD -- loading never yanks you away from another page.)
         if self.current_page_name == "UPLOAD":
@@ -544,6 +563,13 @@ class MainWindow:
         video_section = self.video_section
         if hasattr(video_section, "on_video_load_failed"):
             video_section.on_video_load_failed()
+        saved, self._pending_saved = self._pending_saved, None
+        if saved is not None and saved.video_path == path:
+            # The bookmarks do not need the video: keep them, and say what is missing.
+            app_log.error(f"Saved bookmarks: '{os.path.basename(path)}' could not be opened: {error_message}")
+            self.session.unload_video()
+            self._apply_saved_bookmarks(saved, f"'{os.path.basename(path)}' could not be opened")
+            return
         dialogs.show_error(
             self.root, COLORS, "VIDEO COULD NOT BE OPENED",
             f"'{os.path.basename(path)}' could not be opened.",
@@ -551,6 +577,66 @@ class MainWindow:
                  "Another program is locking the file."],
             what_to_do="Try selecting the video again, or pick a different file.",
         )
+
+    # ------------------------------------------------------------------
+    # Saved bookmarks: a finished scan's kills, read back from its output folder
+    # ------------------------------------------------------------------
+    def load_saved_bookmarks(self, path: str) -> bool:
+        """Puts the kills saved in `path` (a `..._BF5AutoMarker_Output` folder) back, ready to send -- no re-scan.
+        The recording beside the folder is opened too, when it is still there, so preview and editing work. Returns
+        False if nothing was started (the reason is shown in the window)."""
+        if self.analysis_running:
+            dialogs.show_info(
+                self.root, COLORS, "Analysis In Progress",
+                "A video is being analysed right now. Cancel it (or wait for it to finish) before loading saved bookmarks.",
+            )
+            return False
+        if self._video_loading or self._sending_markers:
+            self.notify("warning", "Saved bookmarks not loaded", "Wait for the current job to finish, then try again.")
+            return False
+        try:
+            saved = saved_bookmarks.load(path)
+        except saved_bookmarks.SavedBookmarksError as exc:
+            app_log.warning(f"Saved bookmarks not loaded: {exc}")
+            self.notify("error", "Saved bookmarks not loaded", str(exc))
+            return False
+
+        session = self.session
+        if saved.video_path:
+            if session.is_loaded and _same_file(session.video_path, saved.video_path):
+                self._apply_saved_bookmarks(saved)
+            else:
+                self._pending_saved = saved
+                self.start_loading_video(saved.video_path)
+            return True
+        # The recording is not beside the folder. If it is the one already open (moved, then dropped in), keep it.
+        open_stem = os.path.splitext(session.video_name)[0]
+        if not (session.is_loaded and saved.video_stem and open_stem == saved.video_stem):
+            session.unload_video()
+            self._apply_saved_bookmarks(saved, "the recording was not found beside that folder")
+        else:
+            self._apply_saved_bookmarks(saved)
+        return True
+
+    def _apply_saved_bookmarks(self, saved: saved_bookmarks.SavedBookmarks, missing_video: str = "") -> None:
+        self.events = list(saved.events)
+        self.selected_index = None
+        self.follow_live = True
+        self.output_dir = None
+        self.loaded_bookmarks_from = saved.folder
+        self.preview_needs_reset = True
+        self.last_analysis_completed = True
+        count = len(saved.events)
+        app_log.event("bookmarks.loaded", kills=count, video=not missing_video)
+        self.show_page("BOOKMARKING")
+        send = f"Press SEND {count} MARKERS TO RESOLVE."
+        if missing_video:
+            self.notify(
+                "warning", "Saved bookmarks loaded",
+                f"{count} loaded, but {missing_video}, so there is no preview or editing. {send}",
+            )
+        else:
+            self.notify("info", "Saved bookmarks loaded", f"{count} loaded from {os.path.basename(saved.folder)}. {send}")
 
     # ------------------------------------------------------------------
     # Event selection / manual correction (shared across ANALYSE/PREVIEW/RESOLVE)
@@ -597,7 +683,7 @@ class MainWindow:
         """Re-render the event views -- only the page on screen. A page that isn't showing is
         refreshed by its own on_show() when it's next opened; refreshing it now would decode video
         frames and rebuild widgets nobody can see, on every new event during a scan."""
-        for name in ("UPLOAD", "BOOKMARKING", "EDITING", "PREVIEW"):
+        for name in ("UPLOAD", "BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "PREVIEW"):
             page = self._screens.get(name)
             if page is not None and page is self._visible_page and hasattr(page, "refresh"):
                 page.refresh()
@@ -653,6 +739,7 @@ class MainWindow:
 
         session = self.session
         region, aspect_mismatch = session.scaled_detection_region(session.width, session.height)
+        box, region = region, session.search_area(region, session.width)
 
         if aspect_mismatch:
             message = (
@@ -685,6 +772,7 @@ class MainWindow:
                 f"multiple skulls={self.config.multiple_skull_detection}, region={region}"
             )
 
+        self.loaded_bookmarks_from = None
         self.events = []
         self.selected_index = None
         self.follow_live = True
@@ -701,7 +789,7 @@ class MainWindow:
             target=self._analysis_worker,
             args=(
                 session.video_path, session.metadata, region, session.scaled_reference_templates(),
-                session.colour_reference_set(session.height),
+                session.colour_reference_set(session.height), box, skull_videos.on_screen_seconds(),
             ),
             daemon=True,
         )
@@ -717,7 +805,8 @@ class MainWindow:
     def cancel_analysis(self) -> None:
         self.cancel_requested = True
 
-    def _analysis_worker(self, video_path, metadata, region, reference_templates, colour_reference=None) -> None:
+    def _analysis_worker(self, video_path, metadata, region, reference_templates, colour_reference=None,
+                         box=None, usual_seconds=None) -> None:
         def progress_cb(percent, frame_index, events_so_far, kills_so_far, scan_state) -> None:
             self.msg_queue.put((_MSG_PROGRESS, percent, frame_index, events_so_far, kills_so_far, scan_state))
 
@@ -731,7 +820,7 @@ class MainWindow:
             scan_video(
                 video_path, metadata, region, reference_templates, self.config,
                 progress_callback=progress_cb, should_cancel=should_cancel, on_event=on_event,
-                colour_reference=colour_reference,
+                colour_reference=colour_reference, trusted_region=box, usual_seconds=usual_seconds,
             )
             self.msg_queue.put((_MSG_ANALYSIS_DONE,))
         except VideoOpenError as exc:

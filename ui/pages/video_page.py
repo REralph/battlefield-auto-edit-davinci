@@ -17,6 +17,7 @@ from tkinterdnd2 import DND_FILES
 
 import ui.devtools as devtools
 import ui.dialogs as dialogs
+from data.saved_bookmarks import SAVED_FILE_EXTENSIONS
 
 SUPPORTED_EXTENSIONS = (".mp4", ".mov", ".mkv", ".avi")
 
@@ -91,7 +92,7 @@ class VideoPage(ctk.CTkFrame):
             ctk.CTkLabel(row, text="or", text_color=colors["text_secondary"]).pack(side="left", padx=12)
         devtools.dev_button(
             row, self.app, colors, "SELECT_VIDEO", "VIDEO", "VIDEO_SOURCE",
-            text="SELECT VIDEO", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="SELECT VIDEO", fg_color=colors["button"], hover_color=colors["button_hover"],
             font=("Segoe UI", 16 if big else 13, "bold"), height=46 if big else 34, width=200 if big else 140,
             corner_radius=8, command=self._on_select,
             pack_opts={"side": "top"} if big else {"side": "left"},
@@ -128,6 +129,9 @@ class VideoPage(ctk.CTkFrame):
             self._handle_selected_path(paths[0])
 
     def _handle_selected_path(self, path: str) -> None:
+        if os.path.isdir(path) or os.path.splitext(path)[1].lower() in SAVED_FILE_EXTENSIONS:
+            self.app.load_saved_bookmarks(path)      # an earlier scan's output folder, not a video
+            return
         if os.path.splitext(path)[1].lower() not in SUPPORTED_EXTENSIONS:
             dialogs.show_error(
                 self.app.root, self.colors, "Unsupported File", "That file can't be used as a source video.",

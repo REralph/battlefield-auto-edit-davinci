@@ -36,7 +36,7 @@ import numpy as np
 from data.colour_label import sample_hsv, suggest_name_for_sample
 from data.config import AppConfig
 from data.detection import Event, SkullSighting
-from detectors.colour_matcher import ColourReferenceSet
+from detectors.colour_matcher import ColourReferenceSet, colour_likelihood
 from detectors.combined_detector import build_detector
 from video.video_probe import VideoMetadata, VideoOpenError, seconds_to_timecode
 
@@ -45,6 +45,22 @@ from video.video_probe import VideoMetadata, VideoOpenError, seconds_to_timecode
 # (compression, a fast neighbor-frame flicker) without splitting one real appearance into two,
 # per the spec's own example: "skull, skull, skull, missed frame, skull, skull" must stay ONE event.
 MISSED_SAMPLE_GRACE = 2
+
+# A find outside the box the user drew (where the skull gets pushed to) has to be at least this sure. On real
+# recordings the pushed-up skulls scored well above it and every false find out there scored 0.73 or less.
+OUTSIDE_BOX_CONFIDENCE = 0.80
+# A sighting that is gone almost at once AND is not a sure one is a flash of scenery, not a kill. "At once" is a quarter
+# of the time a skull usually stays (learned from the skull videos), or one single check when nothing is learned yet.
+BLIP_CONFIDENCE = 0.78
+BLIP_SECONDS = 0.2
+BLIP_SHARE_OF_USUAL = 0.25
+
+# Searching the larger area with every size and every variant on every frame doubles the scan time, so a frame gets a
+# quick first look and only goes further if something there is at all skull-like: each skull picture once, at its own
+# size (a white skull scores about 0.9), or enough pixels of a coloured skull's colour (a gold one is found by colour,
+# not by shape).
+GLANCE_CONFIDENCE = 0.50
+GLANCE_COLOUR_PIXELS = 120
 
 NO_ACTIVE_SKULL = "NO_ACTIVE_SKULL"
 ACTIVE_SKULL = "ACTIVE_SKULL"
@@ -120,6 +136,55 @@ def _region_origin(frame_shape: Tuple[int, ...], region: Optional[Tuple[int, int
 _NEIGHBOR_THRESHOLD_FRACTION = 0.85
 
 
+class _SurerOutsideTheBox:
+    """The detector, asking more of a match whose middle lies outside the trusted box (given relative to the crop)."""
+
+    def __init__(self, detector, box: Tuple[int, int, int, int]):
+        self._detector = detector
+        self._box = box
+
+    @property
+    def last_rejected(self):
+        return self._detector.last_rejected
+
+    def find_matches(self, frame_bgr: np.ndarray, threshold: float):
+        x, y, w, h = self._box
+        return [
+            m for m in self._detector.find_matches(frame_bgr, threshold)
+            if (x <= m.bbox[0] + m.bbox[2] / 2 <= x + w and y <= m.bbox[1] + m.bbox[3] / 2 <= y + h)
+            or m.confidence >= OUTSIDE_BOX_CONFIDENCE
+        ]
+
+
+class _GlanceFirst:
+    """The detector, run in full only on a frame where a single quick match finds something skull-like."""
+
+    def __init__(self, detector, templates: List[np.ndarray], colours=()):
+        self._detector = detector
+        self._templates = templates
+        self._colours = list(colours)
+        self._glanced_away = False
+
+    @property
+    def last_rejected(self):
+        return None if self._glanced_away else self._detector.last_rejected
+
+    def find_matches(self, frame_bgr: np.ndarray, threshold: float):
+        self._glanced_away = not self._looks_worth_it(frame_bgr)
+        return [] if self._glanced_away else self._detector.find_matches(frame_bgr, threshold)
+
+    def _looks_worth_it(self, frame_bgr: np.ndarray) -> bool:
+        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+        for template in self._templates:
+            if template.shape[0] <= gray.shape[0] and template.shape[1] <= gray.shape[1]:
+                if cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))[1] >= GLANCE_CONFIDENCE:
+                    return True
+        return any(
+            np.count_nonzero(colour_likelihood(frame_bgr, profile) > 0.5) >= GLANCE_COLOUR_PIXELS
+            for profile in self._colours
+        )
+
+
 def _validate_with_neighbors(detector, peek_capture, region, frame_index, threshold) -> bool:
     """Requires BOTH immediate neighbors (one frame immediately before, one immediately after --
     not the wider +/-2 window used previously) to also show a reasonably strong match, so a
@@ -181,6 +246,9 @@ def scan(
     should_cancel: Optional[Callable[[], bool]] = None,
     on_event: Optional[Callable[[Event], None]] = None,
     colour_reference: Optional[ColourReferenceSet] = None,
+    trusted_region: Optional[Tuple[int, int, int, int]] = None,
+    usual_seconds: Optional[float] = None,
+    frames: Optional[Tuple[int, int]] = None,
 ) -> List[Event]:
     """
     Scans the whole video: crop the calibrated region -> match against every calibrated skull
@@ -195,6 +263,10 @@ def scan(
     `colour_reference` (optional) adds the colour-aware matcher for chromatic references (e.g. gold)
     to the SAME per-frame pass -- see detectors/combined_detector.py. Omitted, the scan behaves
     exactly as it did before colour information was kept.
+
+    `trusted_region` (optional) is the box the user drew, when `detection_region` reaches beyond it: finds outside
+    it need OUTSIDE_BOX_CONFIDENCE. `usual_seconds` is how long a skull usually stays on screen, when known.
+    `frames` (first, last) scans just that stretch; event times are still the recording's own.
     """
     detector = build_detector(reference_templates, colour_reference)
 
@@ -214,6 +286,20 @@ def scan(
     events: List[Event] = []
     frame_index = 0
     last_progress_report = 0.0
+    if frames is not None and frames[0] > 0:
+        frame_index = int(frames[0])
+        capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+    if trusted_region is not None and detection_region is not None:
+        origin_x, origin_y = detection_region[0], detection_region[1]
+        x, y, w, h = trusted_region
+        detector = _SurerOutsideTheBox(
+            _GlanceFirst(
+                detector, [image for _label, image in reference_templates],
+                colour_reference.matching if colour_reference is not None else (),
+            ),
+            (x - max(0, origin_x), y - max(0, origin_y), w, h),
+        )
+    blip_seconds = usual_seconds * BLIP_SHARE_OF_USUAL if usual_seconds else BLIP_SECONDS
     fps = metadata.fps
     threshold = config.confidence_threshold
 
@@ -266,6 +352,10 @@ def scan(
         start_frame_index = scan_state.active_event_start_frame
         bookmark_timestamp = start_frame_index / fps
         end_frame_index = active_last_seen_frame
+        seen_for = (end_frame_index - start_frame_index + max(1, config.frame_sampling)) / fps
+        if seen_for <= blip_seconds and active_best_key[1] < BLIP_CONFIDENCE:
+            _reset_event_fields()
+            return
         new_event = Event(
             event_number=len(events) + 1,
             timestamp_seconds=bookmark_timestamp,
@@ -281,6 +371,10 @@ def scan(
         events.append(new_event)
         if on_event is not None:
             on_event(new_event)
+        _reset_event_fields()
+
+    def _reset_event_fields() -> None:
+        nonlocal active_last_seen_frame
         scan_state.detection_state = NO_ACTIVE_SKULL
         scan_state.active_event_start_frame = None
         scan_state.active_event_best_frame = None
@@ -291,6 +385,8 @@ def scan(
     try:
         while True:
             if should_cancel is not None and should_cancel():
+                break
+            if frames is not None and frame_index > frames[1]:
                 break
 
             ok = capture.grab()

@@ -116,7 +116,7 @@ class ReferenceCodesTests(UiTestCase):
         numbers = [next(iter(n)) for n in by_key.values()]
         self.assertEqual(len(numbers), len(set(numbers)), "different elements never share a number")
     def test_switching_the_codes_on_and_off_moves_and_resizes_nothing_on_any_page(self):
-        for page in ("UPLOAD", "BOOKMARKING", "EDITING", "CALIBRATION", "SETTINGS"):
+        for page in ("UPLOAD", "BOOKMARKING", "EDITING", "SHORT", "CALIBRATION", "SETTINGS"):
             self.app.show_page(page)
             self.pump(0.3)
             before = self.geometry_snapshot()
@@ -169,13 +169,11 @@ class ReferenceCodesTests(UiTestCase):
         from ui.main_window import COLORS
         self.switch_on()
         by_tab = {c._resolve_info_text().split("TAB: ")[1].split("\n")[0]: c for c in self.mapped_chips() if c.kind == "tab"}
-        self.assertEqual(set(by_tab), {"UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"})
-        self.assertEqual(by_tab["UPLOAD"].cget("fg_color"), COLORS["accent"], "UPLOAD is the selected tab")
-        self.assertEqual(by_tab["SETTINGS"].cget("fg_color"), COLORS["panel_alt"], "an unselected tab shows its own fill")
+        self.assertEqual(set(by_tab), {"UPLOAD", "BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "CAMERA", "SETTINGS"})
+        self.assertEqual({chip.cget("fg_color") for chip in by_tab.values()}, {COLORS["bg"]}, "tabs have no fill")
         self.app.show_page("SETTINGS")
         self.pump(0.2)
-        self.assertEqual(by_tab["SETTINGS"].cget("fg_color"), COLORS["accent"], "re-tinted when selected")
-        self.assertEqual(by_tab["UPLOAD"].cget("fg_color"), COLORS["panel_alt"])
+        self.assertEqual(by_tab["SETTINGS"].cget("fg_color"), COLORS["bg"], "and the chosen one has none either")
     def test_clicking_a_code_copies_just_its_short_number_and_a_trailing_space(self):
         self.switch_on()
         button_chip = [c for c in self.mapped_chips() if c.kind == "button"][0]

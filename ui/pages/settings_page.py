@@ -78,7 +78,7 @@ class SettingsPage(ctk.CTkFrame):
 
         devtools.dev_button(
             self.scroll, self.app, colors, "SAVE_SETTINGS", "SETTINGS", "SETTINGS_ACTIONS",
-            text="Save Settings", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="Save Settings", fg_color=colors["button"], hover_color=colors["button_hover"],
             command=self._save, width=180, height=36, pack_opts={"padx": 8, "pady": 24, "anchor": "w"},
         )
 

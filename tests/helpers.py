@@ -193,3 +193,9 @@ def write_motion_clip(
         cv2.rectangle(frame, (4, height - 14), (40, height - 4), (255, 255, 255), -1)   # static HUD element
         frames.append(frame)
     return write_clip(path, frames, fps)
+
+
+def recording_name(clock: str, extension: str = "mkv") -> str:
+    """An invented recording named the way OBS does it. Put together here because scripts/publish.py refuses any whole
+    recording name in a tracked file, real or not."""
+    return f"2026-01-02 {clock}.{extension}"

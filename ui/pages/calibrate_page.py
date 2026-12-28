@@ -341,7 +341,7 @@ class CalibratePage(ctk.CTkFrame):
         button_row.pack(fill="x")
         self.save_calibration_btn = devtools.dev_button(
             button_row, self.app, self.colors, "SAVE_CALIBRATION", "CALIBRATE", "FOOTER",
-            text="SAVE CALIBRATION", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text="SAVE CALIBRATION", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             font=("Segoe UI", 14, "bold"), state="disabled", command=self._on_save_calibration,
             pack_opts={"side": "left"},
         )
@@ -680,7 +680,7 @@ class CalibratePage(ctk.CTkFrame):
         button_row.pack(fill="x", pady=(8, 0))
         devtools.dev_button(
             button_row, self.app, self.colors, "UPLOAD_REFERENCE_IMAGE", "CALIBRATE", "SKULL_REFERENCE",
-            text="UPLOAD REFERENCE IMAGE", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text="UPLOAD REFERENCE IMAGE", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             command=self._on_upload_reference_image, pack_opts={"side": "left"},
         )
         devtools.dev_button(
@@ -811,7 +811,7 @@ class CalibratePage(ctk.CTkFrame):
         button_row.pack(fill="x", pady=(8, 0))
         devtools.dev_button(
             button_row, self.app, self.colors, "ADD_TEST_VIDEO", "CALIBRATE", "TEST_FOOTAGE",
-            text="ADD TEST VIDEO", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text="ADD TEST VIDEO", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             command=self._on_add_test_video, pack_opts={"side": "left"},
         )
         devtools.dev_button(
@@ -935,7 +935,7 @@ class CalibratePage(ctk.CTkFrame):
         button_row.pack(fill="x", pady=(8, 4))
         self._heavy_buttons.append(devtools.dev_button(
             button_row, self.app, self.colors, "AUTO_DETECT_SEARCH_AREA", "CALIBRATE", "SEARCH_AREA",
-            text="AUTO-DETECT FROM TEST FOOTAGE", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text="AUTO-DETECT FROM TEST FOOTAGE", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             command=self._on_auto_detect, pack_opts={"side": "left"},
         ))
         devtools.dev_button(
@@ -986,7 +986,7 @@ class CalibratePage(ctk.CTkFrame):
         )
         self.use_timing_btn = devtools.dev_button(
             row, self.app, colors, "USE_BOOKMARK_TIMING", "CALIBRATE", "BOOKMARK_TIMING",
-            text="USE THIS TIMING", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="USE THIS TIMING", fg_color=colors["button"], hover_color=colors["button_hover"],
             command=self._use_timeline_offset, pack_opts={"side": "left", "padx": (8, 0)},
         )
         self.bookmark_timeline = BookmarkTimeline(self.timing_block, colors, on_change=self._on_timeline_changed)
@@ -1385,7 +1385,7 @@ class CalibratePage(ctk.CTkFrame):
 
         self._heavy_buttons.append(devtools.dev_button(
             section.body, self.app, self.colors, "RUN_CALIBRATION_TEST", "CALIBRATE", "CALIBRATION_TEST",
-            text="RUN CALIBRATION TEST", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text="RUN CALIBRATION TEST", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             command=self._on_run_calibration_test, pack_opts={"anchor": "w", "pady": (4, 8)},
         ))
         self.calibration_test_result_label = ctk.CTkLabel(

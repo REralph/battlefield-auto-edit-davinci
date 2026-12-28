@@ -43,13 +43,16 @@ def build_overlay_image(frame_bgr, event: Event, box_mode: bool = False, show_co
     pil_image = Image.fromarray(rgb)
     draw = ImageDraw.Draw(pil_image)
 
-    if box_mode and event.skulls:
+    # A loaded or hand-added marker has no on-screen position (a zero-size box): draw nothing for it.
+    boxed = [s for s in event.skulls if s.bbox[2] > 0 and s.bbox[3] > 0]
+
+    if box_mode and boxed:
         # One box around the whole event -- only when explicitly requested, the default is
         # always one box per individual skull, never a single giant box.
-        xs = [s.bbox[0] for s in event.skulls]
-        ys = [s.bbox[1] for s in event.skulls]
-        x2s = [s.bbox[0] + s.bbox[2] for s in event.skulls]
-        y2s = [s.bbox[1] + s.bbox[3] for s in event.skulls]
+        xs = [s.bbox[0] for s in boxed]
+        ys = [s.bbox[1] for s in boxed]
+        x2s = [s.bbox[0] + s.bbox[2] for s in boxed]
+        y2s = [s.bbox[1] + s.bbox[3] for s in boxed]
         x, y, x2, y2 = min(xs), min(ys), max(x2s), max(y2s)
         draw.rectangle([x, y, x2, y2], outline=_BOX_COLOR, width=3)
         label = f"Event #{event.event_number} — {event.skull_count} skull(s)"
@@ -58,7 +61,7 @@ def build_overlay_image(frame_bgr, event: Event, box_mode: bool = False, show_co
         draw.rectangle([x, label_y, x + text_w, label_y + 16], fill=_BOX_COLOR)
         draw.text((x + 3, label_y + 1), label, fill=_BOX_BG)
     else:
-        for skull in event.skulls:
+        for skull in boxed:
             x, y, w, h = skull.bbox
             draw.rectangle([x, y, x + w, y + h], outline=_BOX_COLOR, width=3)
             label = f"{skull.color_name} {round(skull.shape_confidence * 100)}%" if show_confidence else skull.color_name
@@ -157,8 +160,8 @@ class PreviewPanel(ctk.CTkFrame):
             hover_color=colors["accent_dim"], command=lambda: self.on_navigate_event(-1),
         ).pack(side="left", padx=3)
         self.play_button = ctk.CTkButton(
-            nav_row2, text="▶ Play", width=70, fg_color=colors["accent"],
-            hover_color=colors["accent_hover"], command=self._toggle_play,
+            nav_row2, text="▶ Play", width=70, fg_color=colors["button"],
+            hover_color=colors["button_hover"], command=self._toggle_play,
         )
         self.play_button.pack(side="left", padx=3)
         ctk.CTkButton(
@@ -241,6 +244,8 @@ class PreviewPanel(ctk.CTkFrame):
         crops = []
         for skull in event.skulls:
             x, y, w, h = skull.bbox
+            if w <= 0 or h <= 0:
+                continue
             x0, y0 = max(0, x - pad), max(0, y - pad)
             x1, y1 = min(pil_image.width, x + w + pad), min(pil_image.height, y + h + pad)
             if x1 <= x0 or y1 <= y0:
@@ -250,8 +255,10 @@ class PreviewPanel(ctk.CTkFrame):
             crop = crop.resize((max(1, int(crop.width * scale)), target_h))
             crops.append((crop, skull.color_name))
 
-        if not crops:
-            return pil_image.resize((240, 160))
+        if not crops:   # nothing to zoom into: the whole frame, small
+            small = pil_image.copy()
+            small.thumbnail((PREVIEW_WIDTH, PREVIEW_HEIGHT))
+            return small
 
         gap = 12
         total_w = sum(c.width for c, _ in crops) + gap * (len(crops) - 1)
@@ -298,14 +305,14 @@ class PreviewPanel(ctk.CTkFrame):
     def _toggle_zoom_detection(self) -> None:
         self.zoom_detection_mode = not self.zoom_detection_mode
         self.zoom_detection_btn.configure(
-            fg_color=self.colors["accent"] if self.zoom_detection_mode else self.colors["panel_alt"]
+            fg_color=self.colors["button_lit"] if self.zoom_detection_mode else self.colors["panel_alt"]
         )
         self._render()
 
     def _toggle_event_region(self) -> None:
         self.show_event_region_mode = not self.show_event_region_mode
         self.event_region_btn.configure(
-            fg_color=self.colors["accent"] if self.show_event_region_mode else self.colors["panel_alt"]
+            fg_color=self.colors["button_lit"] if self.show_event_region_mode else self.colors["panel_alt"]
         )
         self._render()
 

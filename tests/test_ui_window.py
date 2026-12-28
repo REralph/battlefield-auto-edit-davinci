@@ -34,9 +34,24 @@ class OnlyTheVisiblePageIsLaidOut(UiTestCase):
     def test_nav_highlight_follows_the_page(self):
         self.app.show_page("SETTINGS")
         from ui.main_window import COLORS
-        self.assertEqual(self.app.nav_buttons["SETTINGS"].cget("fg_color"), COLORS["accent"])
+        self.assertEqual(self.app.nav_buttons["SETTINGS"].cget("text_color"), COLORS["text_primary"])
         self.assertEqual(self.app.nav_tabs.get(), "SETTINGS")
-        self.assertNotEqual(self.app.nav_buttons["UPLOAD"].cget("fg_color"), COLORS["accent"])
+        self.assertEqual(self.app.nav_buttons["UPLOAD"].cget("text_color"), COLORS["text_secondary"])
+
+
+class TheLookSharedWithMe(UiTestCase):
+    def test_a_black_window_with_neon_lines_for_sections_and_icon_tabs(self):
+        from ui.main_window import COLORS
+        from ui.me_look import NeonLine
+        self.assertEqual((COLORS["bg"], COLORS["panel"]), ("#000000", "#000000"), "no boxes, no background picture")
+        for name in ("BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "CAMERA"):      # SETTINGS is one section
+            self.app.show_page(name)
+            self.pump(0.2)
+            lines = [w for w in self.widgets(self.app.pages[name]) if isinstance(w, NeonLine)]
+            self.assertTrue(lines, f"{name} has its sections split")
+        for button in self.app.nav_buttons.values():
+            self.assertIsNotNone(button.cget("image"), "each tab has its icon")
+            self.assertEqual(button.cget("compound"), "top")
 
 
 class ResizeFreeze(UiTestCase):

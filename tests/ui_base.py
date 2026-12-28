@@ -36,6 +36,7 @@ class UiTestCase(unittest.TestCase):
     def setUp(self):
         import ui.dialogs as dialogs
         import ui.main_window as main_window
+        import ui.pages.camera_page as camera_page
         import ui.pages.edit_page as edit_page
         import ui.pages.resolve_page as resolve_page
         from resolve.resolve_controller import ResolveStatus
@@ -57,7 +58,9 @@ class UiTestCase(unittest.TestCase):
             (main_window, "get_current_timeline", lambda p: self.timeline),
             (edit_page, "get_resolve", lambda: object()),
             (edit_page, "get_current_project", lambda r: project),
-            (resolve_page, "check_connection_status", lambda: ResolveStatus(True, "Connected", "P", "T")),
+            (camera_page, "get_resolve", lambda: object()),
+            (camera_page, "get_current_project", lambda r: project),
+            (resolve_page, "check_connection_status_apart", lambda: ResolveStatus(True, "Connected", "P", "T")),
         ):
             patcher = mock.patch.object(module, name, value)
             patcher.start()

@@ -3,10 +3,10 @@ ui/pages/bookmark_page.py
 ----------------------------
 BOOKMARKING: the second tab, top to bottom:
 
-  1. START BOOKMARKING   one row: the button and its progress / result
-  2. KILLS FOUND         one row: the count, and REVIEW MARKERS
-  3. SEND TO RESOLVE     one row: the button (shaded until there is something to send) and what it will do
-  4. SKULL SETUP         a drop-down in two steps (add skull images; upload a screenshot and drag the search box)
+  1. SKULL SETUP         a drop-down, shut until clicked (add skull images; upload a screenshot and drag the search box)
+  2. START BOOKMARKING   one row: the button and its progress / result
+  3. KILLS FOUND         one row: the count, and REVIEW MARKERS
+  4. SEND TO RESOLVE     one row: the button (shaded until there is something to send) and what it will do
   5. BOOKMARK SETTINGS   how the kills are found and where the bookmarks land, each with a "!" explanation
   6. CALIBRATION         what is saved (skull images, search box, bookmark time) and MANAGE CALIBRATION / reset
 
@@ -43,13 +43,13 @@ class BookmarkPage(ctk.CTkFrame):
         self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.body.pack(fill="both", expand=True, padx=20, pady=(0, 10))
 
+        # SKULL SETUP sits at the top, shut until it is clicked.
+        self.skull_setup = SkullSetupPanel(self.body, app, colors, on_change=self._on_setup_changed)
+        self.skull_setup.pack(fill="x", padx=8, pady=(0, 8))
         self.analyse_section = AnalysePage(self.body, app, colors, standalone=False)      # rows 1 and 2
         self.analyse_section.pack(fill="x", padx=8)
         self.resolve_section = ResolvePage(self.body, app, colors, standalone=False, compact=True)   # row 3
         self.resolve_section.pack(fill="x", padx=8)
-        # What the skull looks like and where it appears -- two quick steps in a drop-down, open while still missing.
-        self.skull_setup = SkullSetupPanel(self.body, app, colors, on_change=self._on_setup_changed)
-        self.skull_setup.pack(fill="x", padx=8, pady=(0, 8))
         self.settings_panel = BookmarkSettingsPanel(self.body, app, colors)
         self.settings_panel.pack(fill="x", padx=8, pady=(0, 8))
         self.calibration_card = CalibrationCard(self.body, app, colors)

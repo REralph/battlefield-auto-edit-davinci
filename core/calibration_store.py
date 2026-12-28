@@ -369,6 +369,15 @@ def replace_test_footage(old_filename: str, source_path: str) -> str:
     return add_test_footage(source_path)
 
 
+def skull_videos_path() -> str:
+    """What SKULL SETUP learned from skull videos (core/skull_videos.py)."""
+    return os.path.join(CALIBRATION_DIR, "skull_videos.json")
+
+
+def skull_pictures_dir() -> str:
+    return os.path.join(CALIBRATION_DIR, "skull_videos")
+
+
 def reset() -> None:
     """RESET CALIBRATION: clears the saved region and every reference image and test-footage clip
     from disk -- all together, so a reset calibration can't be mistaken for a completed one next
@@ -390,6 +399,10 @@ def reset() -> None:
         attempt(filename, lambda f=filename: remove_reference_image(f))
     for filename in list_test_footage():
         attempt(filename, lambda f=filename: remove_test_footage(f))
+    if os.path.isfile(skull_videos_path()):
+        attempt("skull_videos.json", lambda: os.remove(skull_videos_path()))
+    if os.path.isdir(skull_pictures_dir()):
+        attempt("skull video pictures", lambda: shutil.rmtree(skull_pictures_dir()))
     if failures:
         raise OSError("Could not remove: " + "; ".join(failures))
 

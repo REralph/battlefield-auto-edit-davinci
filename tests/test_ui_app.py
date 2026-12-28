@@ -248,19 +248,19 @@ class AnalysisFailures(AnalysisReadyCase):
 class QueueAndVideoLoading(UiTestCase):
     def test_every_page_is_reachable_and_only_the_visible_screen_is_mapped(self):
         screens = self.app._screens
-        self.assertEqual(set(screens), {"UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS", "CALIBRATION", "PREVIEW"})
-        for name in ("SETTINGS", "PREVIEW", "CALIBRATION", "EDITING", "BOOKMARKING", "UPLOAD"):
+        self.assertEqual(set(screens), {"UPLOAD", "BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "CAMERA", "SETTINGS", "CALIBRATION", "PREVIEW"})
+        for name in ("SETTINGS", "PREVIEW", "CALIBRATION", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "BOOKMARKING", "UPLOAD"):
             self.app.show_page(name)
             self.pump(0.15)
             self.assertEqual([n for n, p in screens.items() if p.winfo_ismapped()], [name])
     def test_the_four_tabs_and_the_pages_that_are_not_tabs(self):
         import ui.main_window as main_window
-        self.assertEqual(main_window.NAV_ITEMS, ["UPLOAD", "BOOKMARKING", "EDITING", "SETTINGS"])
+        self.assertEqual(main_window.NAV_ITEMS, ["UPLOAD", "BOOKMARKING", "DELETE DEAD AIR", "EDIT YOUTUBE SHORT", "CAMERA", "SETTINGS"])
         self.assertEqual(list(self.app.nav_buttons), main_window.NAV_ITEMS)
         self.assertEqual(self.app.current_page_name, "UPLOAD", "the app opens on the first tab")
-        self.app.nav_buttons["EDITING"].invoke()
+        self.app.nav_buttons["DELETE DEAD AIR"].invoke()
         self.pump(0.2)
-        self.assertEqual(self.app.current_page_name, "EDITING")
+        self.assertEqual(self.app.current_page_name, "DELETE DEAD AIR")
         self.assertTrue(self.app.pages["EDITING"].winfo_ismapped())
 
     def test_the_gear_opens_calibration_which_keeps_the_bookmarking_tab_lit(self):
@@ -275,7 +275,7 @@ class QueueAndVideoLoading(UiTestCase):
         self.assertEqual(self.app.nav_tabs.get(), "BOOKMARKING")
 
     def test_the_old_page_names_still_open_the_page_that_replaced_them(self):
-        for old, new in (("WORKFLOW", "BOOKMARKING"), ("EDIT", "EDITING"), ("CALIBRATE", "CALIBRATION"), ("ANALYSE", "BOOKMARKING")):
+        for old, new in (("WORKFLOW", "BOOKMARKING"), ("EDIT", "DELETE DEAD AIR"), ("EDITING", "DELETE DEAD AIR"), ("EDIT NORMAL VIDEO", "DELETE DEAD AIR"), ("SHORT", "EDIT YOUTUBE SHORT"), ("CALIBRATE", "CALIBRATION"), ("ANALYSE", "BOOKMARKING")):
             self.app.show_page(old)
             self.pump(0.15)
             self.assertTrue(self.app.pages[new].winfo_ismapped(), old)
@@ -543,7 +543,7 @@ class ResolvePageThreading(UiTestCase):
             return ResolveStatus(True, "Connected", "P", "T")
 
         with mock.patch.object(type(resolve), "_apply_status", recording_apply), \
-                mock.patch("ui.pages.resolve_page.check_connection_status", slow_check):
+                mock.patch("ui.pages.resolve_page.check_connection_status_apart", slow_check):
             resolve._refresh_status_async()
             resolve._refresh_status_async()   # while one is in flight: ignored
             self.wait_for(lambda: seen, 5, "status result")
@@ -553,11 +553,20 @@ class ResolvePageThreading(UiTestCase):
 
     def test_a_status_check_that_raises_becomes_a_disconnected_status(self):
         resolve = self.app.resolve_section
-        with mock.patch("ui.pages.resolve_page.check_connection_status", side_effect=OSError("COM error")):
+        with mock.patch("ui.pages.resolve_page.check_connection_status_apart", side_effect=OSError("COM error")):
             resolve._refresh_status_async()
             self.wait_for(lambda: not resolve._status_check_running, 5, "check to finish")
         self.assertEqual(resolve.status_label.cget("text"), "Resolve Not Connected")
         self.assertIn("COM error", resolve.connection_detail_label.cget("text"))
+
+    def test_a_busy_resolve_leaves_the_status_as_it_was(self):
+        resolve = self.app.resolve_section
+        resolve._refresh_status_async()
+        self.wait_for(lambda: not resolve._status_check_running, 5, "first check")
+        with mock.patch("ui.pages.resolve_page.check_connection_status_apart", lambda: None):
+            resolve._refresh_status_async()
+            self.wait_for(lambda: not resolve._status_check_running, 5, "check to finish")
+        self.assertEqual(resolve.status_label.cget("text"), "Connected")
 
     def test_reconnect_that_raises_still_ends_the_connecting_state(self):
         resolve = self.app.resolve_section

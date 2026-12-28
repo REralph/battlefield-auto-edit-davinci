@@ -14,6 +14,7 @@ Setup" section for the one-time setup on Windows.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -133,6 +134,33 @@ def check_connection_status() -> ResolveStatus:
         project_name=project.GetName(),
         timeline_name=timeline.GetName(),
     )
+
+
+_PROBE_TIMEOUT_SECONDS = 45.0
+
+
+def check_connection_status_apart() -> Optional[ResolveStatus]:
+    """check_connection_status() in a process of its own, for the check the app repeats in the background. Resolve's
+    scripting calls hold Python's lock while they wait, so asking a busy Resolve from inside the app froze the whole
+    window (once for over two minutes). None = no answer in time, so Resolve is busy: what was shown still stands."""
+    if _resolve_process_state() is False:
+        return ResolveStatus(
+            connected=False, detail="DaVinci Resolve does not appear to be running. Please open DaVinci Resolve first."
+        )
+    python = os.path.join(os.path.dirname(sys.executable), "python.exe")     # the app itself runs under pythonw
+    try:
+        result = subprocess.run(
+            [python if os.path.isfile(python) else sys.executable, "-m", "resolve.status_probe"],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), capture_output=True, text=True,
+            timeout=_PROBE_TIMEOUT_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    try:
+        return ResolveStatus(**json.loads(result.stdout.strip().splitlines()[-1]))
+    except (ValueError, TypeError, IndexError):
+        said = (result.stderr or "").strip().splitlines()
+        return ResolveStatus(connected=False, detail=f"Could not check DaVinci Resolve. {said[-1] if said else ''}".strip())
 
 
 def _resolve_process_state() -> Optional[bool]:
@@ -609,25 +637,42 @@ def _frame_rate_mismatch(item, timeline) -> Optional[Tuple[float, float]]:
 QUIET_CLIP_COLOUR = "Orange"       # one of Resolve's clip colours: the quiet pieces of a split-only timeline
 
 
+def _track_count(timeline, kind: str) -> int:
+    """How many tracks of `kind` the timeline has (at least 1: a timeline that will not say is read at track 1)."""
+    try:
+        return max(1, int(timeline.GetTrackCount(kind)))
+    except Exception:  # noqa: BLE001
+        return 1
+
+
 def _colour_pieces(timeline, highlight: List[bool], colour: str) -> int:
-    """Colours the flagged video pieces (and their sound) so they are easy to pick out and delete. Best effort:
-    returns how many video pieces Resolve accepted."""
+    """Colours the flagged video pieces (and their sound, on every audio track) so they are easy to pick out and
+    delete. Best effort: returns how many video pieces Resolve accepted."""
     coloured = 0
     for kind in ("video", "audio"):
-        try:
-            items = timeline.GetItemListInTrack(kind, 1) or []
-        except Exception:  # noqa: BLE001 - colouring is a convenience; the cuts are already there
-            continue
-        for item, flagged in zip(items, highlight):
-            if not flagged:
-                continue
+        for track in range(1, _track_count(timeline, kind) + 1):
             try:
-                accepted = bool(item.SetClipColor(colour))
-            except Exception:  # noqa: BLE001
-                accepted = False
-            if accepted and kind == "video":
-                coloured += 1
+                items = timeline.GetItemListInTrack(kind, track) or []
+            except Exception:  # noqa: BLE001 - colouring is a convenience; the cuts are already there
+                continue
+            for item, flagged in zip(items, highlight):
+                if not flagged:
+                    continue
+                try:
+                    accepted = bool(item.SetClipColor(colour))
+                except Exception:  # noqa: BLE001
+                    accepted = False
+                if accepted and kind == "video":
+                    coloured += 1
     return coloured
+
+
+def _placed_clips(timeline) -> int:
+    """How many pieces the timeline's first video track holds right now (0 if Resolve will not say)."""
+    try:
+        return len(timeline.GetItemListInTrack("video", 1) or [])
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def create_cut_timeline(
@@ -665,39 +710,33 @@ def create_cut_timeline(
         if not segments:
             raise ResolveCutError("The planned cuts are outside the clip Resolve holds -- is it the same recording?")
 
-    clip_infos = [{"mediaPoolItem": item, "startFrame": int(a), "endFrame": int(b)} for a, b in segments]
+    # Resolve's `endFrame` is EXCLUSIVE (found by building a timeline in Resolve 21): asking for (0, 599) places 599
+    # frames and leaves frame 599 out, so every piece is asked for up to last-frame + 1 to keep it exact and the
+    # pieces of a split timeline meeting end to end.
+    clip_infos = [{"mediaPoolItem": item, "startFrame": int(a), "endFrame": int(b) + 1} for a, b in segments]
     expected_frames = sum(b - a + 1 for a, b in segments)
     media_pool = project.GetMediaPool()
 
-    new_timeline, used_name, made_current = None, name, False
+    # An empty timeline, then every piece appended. CreateTimelineFromClips(name, pieces) is NOT used: given several
+    # pieces of the same recording, Resolve 21 builds the timeline from the first piece alone.
+    new_timeline, used_name = None, name
     for attempt in range(1, 30):                       # a timeline with that name may exist already
-        try:
-            new_timeline = media_pool.CreateTimelineFromClips(used_name, clip_infos)
-        except Exception:  # noqa: BLE001 - older Resolve builds: use the two-step route below
-            new_timeline = None
-            break
+        new_timeline = media_pool.CreateEmptyTimeline(used_name)
         if new_timeline is not None:
             break
         used_name = f"{name} ({attempt + 1})"
     if new_timeline is None:
-        used_name = name
-        for attempt in range(1, 30):
-            new_timeline = media_pool.CreateEmptyTimeline(used_name)
-            if new_timeline is not None:
-                break
-            used_name = f"{name} ({attempt + 1})"
-        if new_timeline is None:
-            raise ResolveCutError("Resolve would not create a new timeline for the cut.")
-        project.SetCurrentTimeline(new_timeline)
-        made_current = True
-        if not media_pool.AppendToTimeline(clip_infos):
-            raise ResolveCutError("Resolve created the timeline but would not add the clips to it.")
-
-    if not made_current:
-        try:
-            project.SetCurrentTimeline(new_timeline)   # so it is the one on screen (and the one a render would use)
-        except Exception:  # noqa: BLE001 - cosmetic here; render_timeline_to_file() switches to it again itself
-            pass
+        raise ResolveCutError("Resolve would not create a new timeline for the cut.")
+    try:
+        project.SetCurrentTimeline(new_timeline)       # so it is the one on screen (and the one a render would use)
+    except Exception:  # noqa: BLE001 - render_timeline_to_file() switches to it again itself
+        pass
+    if not media_pool.AppendToTimeline(clip_infos):
+        raise ResolveCutError("Resolve created the timeline but would not add the clips to it.")
+    placed = _placed_clips(new_timeline)
+    if 0 < placed < len(clip_infos):                   # Resolve took only some of them: add the rest one at a time
+        for info in clip_infos[placed:]:
+            media_pool.AppendToTimeline([info])
 
     result = CutTimelineResult(
         used_name, expected_clips=len(segments), expected_frames=expected_frames, timeline=new_timeline,
@@ -790,7 +829,8 @@ def render_timeline_to_file(
     on_progress: Optional[Callable[[float, str], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
     poll_seconds: Optional[float] = None, sleep: Callable[[float], None] = time.sleep,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.monotonic, size: Optional[Tuple[int, int]] = None,
+    marks: Optional[Tuple[int, int]] = None,
 ) -> RenderOutcome:
     """Renders `timeline` (picture and sound) to a video file in `target_dir` through Resolve's render queue.
 
@@ -823,6 +863,10 @@ def render_timeline_to_file(
             "SelectAllFrames": True, "TargetDir": target_dir, "CustomName": stem,
             "ExportVideo": True, "ExportAudio": True,
         }
+        if size is not None:          # a vertical Short: whatever the Deliver page was last set to
+            settings["FormatWidth"], settings["FormatHeight"] = size
+        if marks is not None:         # only these timeline frames, both ends included
+            settings.update(SelectAllFrames=False, MarkIn=int(marks[0]), MarkOut=int(marks[1]))
         accepted = False
         if choice is not None:
             accepted = bool(project.SetRenderSettings(dict(settings, VideoQuality="High")))

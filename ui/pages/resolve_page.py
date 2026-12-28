@@ -28,7 +28,7 @@ import customtkinter as ctk
 import ui.devtools as devtools
 import ui.dialogs as dialogs
 from resolve.resolve_controller import (
-    ConnectionStepResult, FullDiagnostic, ResolveStatus, check_connection_status, create_test_bookmark,
+    ConnectionStepResult, FullDiagnostic, ResolveStatus, check_connection_status_apart, create_test_bookmark,
     run_full_diagnostic,
 )
 
@@ -128,7 +128,7 @@ class ResolvePage(ctk.CTkFrame):
         self.reconnect_row.pack(fill="x", padx=20, pady=(0, 20))
         self.reconnect_btn = devtools.dev_button(
             self.reconnect_row, self.app, colors, "RECONNECT_TO_RESOLVE", "RESOLVE", "CONNECTION_STATUS",
-            text="RECONNECT", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="RECONNECT", fg_color=colors["button"], hover_color=colors["button_hover"],
             command=self._on_reconnect, pack_opts={"side": "left"},
         )
 
@@ -169,7 +169,7 @@ class ResolvePage(ctk.CTkFrame):
             # One row: the button, and what it will do beside it. (The kill count is the row above.)
             self.send_btn = devtools.dev_button(
                 self.send_markers_frame, self.app, self.colors, "SEND_TO_RESOLVE", "RESOLVE", "SEND_MARKERS",
-                text=f"SEND {count} MARKERS TO RESOLVE", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                text=f"SEND {count} MARKERS TO RESOLVE", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
                 font=("Segoe UI", 14, "bold"), height=40, state=("normal" if count else "disabled"), command=self.send_now,
                 pack_opts={"side": "left"},
             )
@@ -187,7 +187,7 @@ class ResolvePage(ctk.CTkFrame):
         ).pack(anchor="w", pady=(0, 10))
         self.send_btn = devtools.dev_button(
             self.send_markers_frame, self.app, self.colors, "SEND_TO_RESOLVE", "RESOLVE", "SEND_MARKERS",
-            text=f"SEND {count} MARKERS TO RESOLVE", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            text=f"SEND {count} MARKERS TO RESOLVE", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             height=42, state=("normal" if count else "disabled"), command=self.send_now, pack_opts={"anchor": "w"},
         )
 
@@ -227,8 +227,8 @@ class ResolvePage(ctk.CTkFrame):
                 text_color=self.colors["text_secondary"], wraplength=480, justify="left",
             ).pack(anchor="w", pady=(0, 10))
             ctk.CTkButton(
-                self.send_markers_frame, text="RETRY", fg_color=self.colors["accent"],
-                hover_color=self.colors["accent_hover"], command=self.send_now,
+                self.send_markers_frame, text="RETRY", fg_color=self.colors["button"],
+                hover_color=self.colors["button_hover"], command=self.send_now,
             ).pack(anchor="w")
         elif result.all_created:
             ctk.CTkLabel(
@@ -264,7 +264,7 @@ class ResolvePage(ctk.CTkFrame):
                 text_color=self.colors["text_primary"], command=lambda: self._show_send_errors(result),
             ).pack(side="left")
             ctk.CTkButton(
-                action_row, text="RETRY", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                action_row, text="RETRY", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
                 command=self.send_now,
             ).pack(side="left", padx=8)
 
@@ -281,7 +281,7 @@ class ResolvePage(ctk.CTkFrame):
             wraplength=480, justify="left",
         ).pack(anchor="w", pady=(0, 10))
         ctk.CTkButton(
-            self.send_markers_frame, text="RETRY", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+            self.send_markers_frame, text="RETRY", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
             command=self.send_now,
         ).pack(anchor="w")
 
@@ -336,7 +336,7 @@ class ResolvePage(ctk.CTkFrame):
 
         def worker() -> None:
             try:
-                status = check_connection_status()
+                status = check_connection_status_apart()
             except Exception as exc:  # noqa: BLE001 - a failed check is a status, not a crash
                 status = ResolveStatus(connected=False, detail=f"Could not check DaVinci Resolve: {exc}")
             self.app.post_to_main(lambda: self._status_check_done(status))
@@ -345,7 +345,8 @@ class ResolvePage(ctk.CTkFrame):
 
     def _status_check_done(self, status) -> None:
         self._status_check_running = False
-        self._apply_status(status)
+        if status is not None:                      # None: Resolve is busy, so what is shown still stands
+            self._apply_status(status)
 
     def _apply_status(self, status) -> None:
         if not self.winfo_exists():
@@ -496,7 +497,7 @@ class ResolvePage(ctk.CTkFrame):
                 command=lambda: self._copy_error(diag),
             ).pack(side="left")
             ctk.CTkButton(
-                action_row, text="RETRY", fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"],
+                action_row, text="RETRY", fg_color=self.colors["button"], hover_color=self.colors["button_hover"],
                 command=self._on_reconnect,
             ).pack(side="left", padx=8)
 
@@ -622,7 +623,7 @@ class ResolvePage(ctk.CTkFrame):
         ).pack(anchor="w", padx=20, pady=(0, 10))
         self.test_bookmark_btn = devtools.dev_button(
             bookmark_panel, self.app, colors, "TEST_BOOKMARK", "RESOLVE", "TEST_BOOKMARK",
-            text="TEST BOOKMARK", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="TEST BOOKMARK", fg_color=colors["button"], hover_color=colors["button_hover"],
             state="disabled", command=self._on_test_bookmark, pack_opts={"anchor": "w", "padx": 20},
         )
         self.bookmark_result_label = ctk.CTkLabel(

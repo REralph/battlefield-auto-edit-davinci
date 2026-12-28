@@ -10,7 +10,7 @@
 ![OpenCV](https://img.shields.io/badge/OpenCV-computer%20vision-5C3EE8?logo=opencv&logoColor=white)
 ![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter-1f6feb)
 ![DaVinci Resolve](https://img.shields.io/badge/DaVinci%20Resolve-scripting%20API-233A51)
-![Tests](https://img.shields.io/badge/tests-550%20unittest-brightgreen)
+![Tests](https://img.shields.io/badge/tests-768%20unittest-brightgreen)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 
 </div>
@@ -28,27 +28,39 @@ internet needed after installing the dependencies.
   matching, neighbour-frame validation to reject one-frame flashes, and an event state machine that
   turns detections into one bookmark per kill.
 - **Video editor automation**: sends the markers straight to the open DaVinci Resolve timeline through
-  Resolve's scripting API, and writes CSV/TXT/JSON result files.
-- **Dead-air cutting** (the EDITING tab): finds the long gaps between kills and either splits a Resolve timeline there
-  like Ctrl+B (quiet pieces coloured, you delete them) or builds a shorter timeline without them and can render it
-  to a video file (adding the recording to Resolve's Media Pool itself if it isn't there), choosing each cut where the
-  camera is doing the same thing on both sides (phase-correlation camera motion
-  plus a look-alike check), so the join reads as one continuous move. It also reads the ammo counter, so a cut waits
-  for the reload after a kill.
-- **Desktop UI** in CustomTkinter: four tabs (UPLOAD, BOOKMARKING, EDITING, SETTINGS) with drag-and-drop, a
+  Resolve's scripting API, and writes CSV/TXT/JSON result files. Lost bookmarks can be loaded back from those files
+  and sent again, with no second scan.
+- **Dead-air cutting** (the DELETE DEAD AIR tab): finds the long gaps between kills and either splits a Resolve
+  timeline there like Ctrl+B (quiet pieces coloured, you delete them) or builds a shorter timeline without them and can
+  render it to a video file (adding the recording to Resolve's Media Pool itself if it isn't there). Each join is cut in
+  the middle of a turn that carries on in the next scene (phase-correlation camera motion), preferring fast and long
+  turns. It also reads the ammo counter, so a cut waits for the reload after a kill and death screens are left out.
+  A second button, CUT THE SCENE, cuts after the reload on the next spin and comes back 10 to 15 seconds before the
+  next kill, earlier while you are still shooting.
+- **YouTube Shorts** (the EDIT YOUTUBE SHORT tab): finds a clip round every kill that loops (it starts halfway through
+  a turn before the first shot and ends halfway through a turn the same way after the reload, at least about 15 seconds,
+  with kills close together also joined into one clip), shows a short summary, puts start and end bookmarks on your
+  timeline when you press SEND TO RESOLVE, then saves every clip as its own vertical 1080 x 1920 video through Resolve.
+  Already edited? It works from the timeline you have open instead, with nothing to upload: it finds your kills through
+  your cuts, lets you move the bookmarks in Resolve, and saves what is between them.
+- **Camera overlay** (the CAMERA tab): matches a webcam recording to the gameplay and lays it over every cut, in a
+  corner of the long video or of a Short.
+- **Desktop UI** in CustomTkinter: six tabs (UPLOAD, BOOKMARKING, DELETE DEAD AIR, EDIT YOUTUBE SHORT, CAMERA, SETTINGS) with
+  drag-and-drop, a
   BOOKMARKING page of three one-row steps (start, kills found, send to Resolve) with every setting beside them -- each
   with a "!" that explains it in plain words -- a marker review page and a CALIBRATION page (the gear on BOOKMARKING)
   whose one-time setup is reused for every video.
-  A SKULL SETUP drop-down on BOOKMARKING teaches it the skull in two steps -- add skull images, then upload a
-  screenshot and drag the search box on it (the skull's real on-screen size is measured from the same screenshot).
+  A SKULL SETUP drop-down on BOOKMARKING teaches it the skull in three steps -- add skull images, upload a
+  screenshot and drag the search box on it (the skull's real on-screen size is measured from the same screenshot), and
+  optionally add clips so it learns how long a skull stays. It also looks above the box, where score lines push it.
 - **Robust by design**: atomic saves, tolerance of damaged settings files and full disks, and a
-  550-test `unittest` suite that drives the real window against a fake Resolve timeline.
+  768-test `unittest` suite that drives the real window against a fake Resolve timeline.
 
 | Bookmarking finished | Reviewing the markers |
 |---|---|
 | ![The BOOKMARKING tab after an analysis](docs/screenshots/bookmarking.png) | ![The preview page with a detected gold skull](docs/screenshots/preview.png) |
 
-**SKULL SETUP** -- teach it the skull in two steps: add skull pictures, then upload a screenshot and drag a box
+**SKULL SETUP** -- teach it the skull: add skull pictures, then upload a screenshot and drag a box
 around where the skulls appear.
 
 ![The SKULL SETUP drop-down with a screenshot and its search box](docs/screenshots/skull-setup.png)
@@ -93,9 +105,9 @@ threshold is never lowered to make something "work".
 
 ## Tests
 
-A 550-test standard-library `unittest` suite covers settings and persistence (including full-disk and
+A 768-test standard-library `unittest` suite covers settings and persistence (including full-disk and
 damaged-file cases), calibration storage, the detectors, the whole scan loop on generated clips, and the real
-window end to end against a fake DaVinci Resolve timeline:
+window end to end against a fake DaVinci Resolve timeline. GitHub runs all of it on Windows for every update:
 
 ```bash
 .venv\Scripts\python.exe -m unittest discover -s tests -t .

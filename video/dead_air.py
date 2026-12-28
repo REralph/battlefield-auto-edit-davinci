@@ -15,6 +15,10 @@ then chosen by video/seam_finder.py so the camera keeps doing the same thing acr
 turning left). Optionally the stretch before the very first kill and after the very last one is trimmed too (no join
 to match there).
 
+CUT THE SCENE (`CutSettings.spin`) is the second way, the one the player described: leave only after the reload, on the
+next good spin; come back `lead_min_seconds` before the next kill -- up to `lead_max_seconds` while they are shooting --
+on their best spin.
+
 The plan is pure data (frame indices); nothing is written or modified. resolve/resolve_controller.py
 turns the kept segments into a NEW timeline, and `write_cut_list()` records them in files.
 """
@@ -25,15 +29,18 @@ import csv
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Callable, List, Optional, Tuple
 
 import cv2
 
 from data.config import EDIT_KEEP_RANGE, EDIT_MIN_GAP_RANGE, EDIT_SEARCH_RANGE, AppConfig
 from data.detection import Event, format_seconds
-from video.reload_finder import find_reload
-from video.seam_finder import SeamChoice, find_seam
+from video.reload_finder import SAMPLE_HZ, find_reload, read_ammo
+from video.seam_finder import (
+    DEATH_GAP_SECONDS, LEAD_SECONDS, NEXT_SPIN_SECONDS, SeamChoice, choose_spin_seam, find_seam, measure_window,
+    shot_frames,
+)
 
 # Bounds for the settings (also what the EDIT page clamps its fields to) live in data/config.py.
 MIN_GAP_RANGE = EDIT_MIN_GAP_RANGE
@@ -41,24 +48,31 @@ KEEP_RANGE = EDIT_KEEP_RANGE
 SEARCH_RANGE = EDIT_SEARCH_RANGE
 MIN_REMOVED_SECONDS = 2.0          # a cut that would remove less than this isn't worth making
 SLIDE_RESERVE_SECONDS = 1.0        # the seam may slide inwards, but always leaves at least this much removed
-GOOD_ENOUGH_QUALITY = 50           # below this match %, the search is widened once
 WIDEN_FACTOR = 3.0                 # ... to this many times the normal search width
 MAX_SEARCH_SECONDS = 20.0
+RUN_UP_SECONDS = 4.0               # a clip moved past a death screen still shows this much before its kill, if it can
+DEATH_LOOK_SECONDS = 1.25          # no ammo counter this far either side of a clip's start = it starts on a death screen
 SEAM_WORKERS = 4                   # gaps matched at the same time
 RELOAD_LEAD_SECONDS = 3.0          # the ammo counter is read from this long before a kill ...
 RELOAD_WAIT_SECONDS = 20.0         # ... until this long after it (longer if more than this is kept anyway)
 RELOAD_SETTLE_SECONDS = 0.8        # the cut may start this long after the counter shows the new number
+SPIN_RELOAD_WAIT_SECONDS = 30.0    # CUT THE SCENE waits for a reload this long after a kill
+SHOT_MARGIN_SECONDS = 0.5          # ... and brings the next clip in this long before the first shot
+SPIN_DEATH_LOOK_SECONDS = 0.5      # ... and is stricter about starting on the spawn fly-in: the counter must be this near
 
 
 @dataclass
 class CutSettings:
-    min_gap_seconds: float = 15.0      # bookmarks this far apart or closer: the whole stretch is kept
+    min_gap_seconds: float = 16.0      # bookmarks this far apart or closer: the whole stretch is kept
     keep_after_seconds: float = 3.0    # always keep this much after a kill ends
     keep_before_seconds: float = 4.0   # always keep this much before the next kill starts
     search_seconds: float = 6.0        # how far a cut may slide to find a seamless join
     trim_start: bool = True            # also drop the footage before the first kill
     trim_end: bool = True              # ... and after the last kill
     after_reload: bool = True          # a cut after a kill waits for the reload that follows it
+    spin: bool = False                 # CUT THE SCENE instead of FIND DEAD AIR (which button, so not remembered)
+    lead_min_seconds: float = 10.0     # CUT THE SCENE: the next clip starts this long before its kill ...
+    lead_max_seconds: float = 15.0     # ... or up to this long while you are shooting
 
     @staticmethod
     def from_config(config: AppConfig) -> "CutSettings":
@@ -66,6 +80,7 @@ class CutSettings:
             min_gap_seconds=config.edit_min_gap_seconds, keep_after_seconds=config.edit_keep_after_seconds,
             keep_before_seconds=config.edit_keep_before_seconds, search_seconds=config.edit_search_seconds,
             trim_start=config.edit_trim_start, trim_end=config.edit_trim_end, after_reload=config.edit_after_reload,
+            lead_min_seconds=config.edit_lead_min_seconds, lead_max_seconds=config.edit_lead_max_seconds,
         ).clamped()
 
     def store_in(self, config: AppConfig) -> None:
@@ -76,6 +91,8 @@ class CutSettings:
         config.edit_trim_start = self.trim_start
         config.edit_trim_end = self.trim_end
         config.edit_after_reload = self.after_reload
+        config.edit_lead_min_seconds = self.lead_min_seconds
+        config.edit_lead_max_seconds = self.lead_max_seconds
 
     def clamped(self) -> "CutSettings":
         def clamp(value: float, bounds: Tuple[float, float], default: float) -> float:
@@ -84,7 +101,10 @@ class CutSettings:
             return min(max(float(value), bounds[0]), bounds[1])
 
         defaults = CutSettings()
+        lead_min = clamp(self.lead_min_seconds, KEEP_RANGE, defaults.lead_min_seconds)
         return CutSettings(
+            spin=bool(self.spin), lead_min_seconds=lead_min,
+            lead_max_seconds=max(lead_min, clamp(self.lead_max_seconds, KEEP_RANGE, defaults.lead_max_seconds)),
             min_gap_seconds=clamp(self.min_gap_seconds, MIN_GAP_RANGE, defaults.min_gap_seconds),
             keep_after_seconds=clamp(self.keep_after_seconds, KEEP_RANGE, defaults.keep_after_seconds),
             keep_before_seconds=clamp(self.keep_before_seconds, KEEP_RANGE, defaults.keep_before_seconds),
@@ -106,6 +126,12 @@ class Cut:
     seam: Optional[SeamChoice] = None
     enabled: bool = True
     reload_seconds: Optional[float] = None     # when the reload after the earlier kill showed, if one was seen
+    skipped_death_seconds: Optional[float] = None      # how much death / spawn screen the next clip was moved past
+    apart_seconds: Optional[float] = None      # for a "gap": how far apart its two bookmarks are
+    spin: bool = False                         # made by CUT THE SCENE
+    lead_seconds: Optional[float] = None       # ... how long before its kill the next clip starts
+    shooting: bool = False                     # ... and whether shooting brought it in earlier
+    dropped_reason: str = ""                   # ... or why there turned out to be nothing to cut after all
 
     @property
     def removed_frames(self) -> int:
@@ -132,8 +158,35 @@ class Cut:
         return f"Between kill #{self.after_event} and kill #{self.before_event}"
 
     @property
+    def row_title(self) -> str:
+        """The first words of this cut's row in the review list: which two kills, and how far apart they are."""
+        if self.kind == "start":
+            return f"Before the first kill (#{self.before_event})"
+        if self.kind == "end":
+            return f"After the last kill (#{self.after_event})"
+        apart = "" if self.apart_seconds is None else f"  ·  {self.apart_seconds:.0f} s apart"
+        return f"Kill #{self.after_event} → kill #{self.before_event}{apart}"
+
+    @property
     def reload_text(self) -> str:
         return "" if self.reload_seconds is None else f"reload seen at {format_seconds(self.reload_seconds)}"
+
+    @property
+    def death_text(self) -> str:
+        if self.skipped_death_seconds is None:
+            return ""
+        return f"next clip starts when you are back in ({self.skipped_death_seconds:.0f} s of death screen skipped)"
+
+    @property
+    def lead_text(self) -> str:
+        if self.lead_seconds is None:
+            return ""
+        why = ""
+        if self.skipped_death_seconds is not None:
+            why = " (when you are back in: you were on a death or spawn screen)"
+        elif self.shooting:
+            why = " (you were shooting, so it starts earlier)"
+        return f"next clip starts {self.lead_seconds:.0f} s before kill #{self.before_event}{why}"
 
     @property
     def seam_text(self) -> str:
@@ -143,7 +196,31 @@ class Cut:
             return "no seam match found — plain cut"
         if not self.seam.searched:
             return f"plain cut — gap too short to search ({self.seam.description})"
-        return f"{self.seam.description} · match {self.seam.quality}%"
+        if self.seam.turn:
+            kind = f"{self.seam.turn_kind} " if self.seam.turn_kind else ""
+            return (f"{self.seam.description} · cut mid-way through a {kind}turn: {self.seam.before_seconds:.1f} s "
+                    f"of it before the cut, {self.seam.after_seconds:.1f} s after")
+        if not self.seam.playing:
+            return "plain cut · you are on a death or spawn screen here, so there is no turn to use"
+        if self.seam.out_spin:
+            side = self.seam.out_spin
+            if self.seam.description.endswith(f"turning {side}"):
+                return (f"cut on your spin to the {side}, carried on by a smaller turn the same way · "
+                        f"match {self.seam.quality}%")
+            return (f"cut on your spin to the {side} · no {side} turn to join it to, closest match used · "
+                    f"match {self.seam.quality}%")
+        nowhere = "no spin to cut on" if self.spin else "no turn to cut on nearby"
+        return f"{nowhere} · {self.seam.description} · match {self.seam.quality}%"
+
+
+@dataclass
+class KillPair:
+    """Two kills one after the other, and what the plan does between them: a `cut`, or a `reason` for none."""
+    after_event: int
+    before_event: int
+    apart_seconds: float               # bookmark to bookmark
+    cut: Optional[Cut] = None
+    reason: str = ""                   # why nothing is cut between them (empty when there is a cut)
 
 
 @dataclass
@@ -154,6 +231,16 @@ class CutPlan:
     settings: CutSettings
     cuts: List[Cut] = field(default_factory=list)
     cancelled: bool = False
+    pairs: List[KillPair] = field(default_factory=list)    # every two kills in a row, cut between them or not
+
+    def review_rows(self) -> List[Tuple[str, object]]:
+        """What the review list shows, in the order it happens in the recording: ("cut", Cut) for every cut and
+        ("kept", KillPair) for two kills nothing is cut between."""
+        rows: List[Tuple[str, object]] = [("cut", cut) for cut in self.cuts if cut.kind == "start"]
+        for pair in self.pairs:
+            rows.append(("cut", pair.cut) if pair.cut is not None else ("kept", pair))
+        rows.extend(("cut", cut) for cut in self.cuts if cut.kind == "end")
+        return rows
 
     @property
     def active_cuts(self) -> List[Cut]:
@@ -228,20 +315,29 @@ def plan_cuts(
         return int(round(seconds * fps))
 
     # ---- which stretches qualify, before touching any footage ----
+    kept_before = settings.lead_min_seconds if settings.spin else settings.keep_before_seconds
     wanted: List[Tuple[str, Optional[Event], Optional[Event], int, int]] = []   # kind, after, before, first, last
     first = ordered[0]
     if settings.trim_start and first.timestamp_seconds >= settings.min_gap_seconds:
-        last_removed = frame_of(first.timestamp_seconds - settings.keep_before_seconds) - 1
+        last_removed = frame_of(first.timestamp_seconds - kept_before) - 1
         if last_removed >= 0 and (last_removed + 1) / fps >= MIN_REMOVED_SECONDS:
             wanted.append(("start", None, first, 0, last_removed))
+    gap_pairs: dict = {}                                  # position in `wanted` -> the KillPair that cut belongs to
     for earlier, later in zip(ordered, ordered[1:]):
-        if later.timestamp_seconds - earlier.timestamp_seconds <= settings.min_gap_seconds + 1e-6:
+        pair = KillPair(earlier.event_number, later.event_number, later.timestamp_seconds - earlier.timestamp_seconds)
+        plan.pairs.append(pair)
+        if pair.apart_seconds <= settings.min_gap_seconds + 1e-6:
+            pair.reason = f"{settings.min_gap_seconds:g} s apart or closer, so they stay together"
             continue                                      # kills close together: keep the whole stretch
         gap_start, gap_end = _event_end_seconds(earlier), later.timestamp_seconds
         removable_first = frame_of(gap_start + settings.keep_after_seconds)
-        removable_last = frame_of(gap_end - settings.keep_before_seconds) - 1
+        removable_last = frame_of(gap_end - kept_before) - 1
         if (removable_last - removable_first + 1) / fps >= MIN_REMOVED_SECONDS:
+            gap_pairs[len(wanted)] = pair
             wanted.append(("gap", earlier, later, removable_first, removable_last))
+        else:
+            pair.reason = (f"nothing left to cut after keeping {settings.keep_after_seconds:g} s after the first and "
+                           f"{kept_before:g} s before the next")
     last = ordered[-1]
     tail_start = _event_end_seconds(last)
     if settings.trim_end and duration - tail_start >= settings.min_gap_seconds:
@@ -262,34 +358,151 @@ def plan_cuts(
         for index, (kind, earlier, later, removable_first, removable_last) in enumerate(wanted)
     ]
     plan.cuts = cuts
-    gap_cuts = [cut for cut in cuts if cut.kind == "gap"]
-    if not gap_cuts:
+    for position, pair in gap_pairs.items():
+        pair.cut = cuts[position]
+        cuts[position].apart_seconds = pair.apart_seconds
+    # CUT THE SCENE reads the footage for the two ends of the recording too: reload, shooting
+    to_read = [cut for cut in cuts if cut.kind == "gap" or settings.spin]
+    if not to_read:
         if progress is not None:
             progress(len(cuts), len(cuts), "Done")
         return plan
 
-    # Each gap is independent and reading footage releases the GIL, so a few gaps are matched at once.
-    done = len(cuts) - len(gap_cuts)
+    # Each cut is independent and reading footage releases the GIL, so a few are matched at once.
+    done = len(cuts) - len(to_read)
     if progress is not None:
-        progress(done, len(cuts), f"Matching {len(gap_cuts)} cut(s)...")
-    workers = max(1, min(SEAM_WORKERS, os.cpu_count() or 1, len(gap_cuts)))
+        progress(done, len(cuts), f"Matching {len(to_read)} cut(s)...")
+    workers = max(1, min(SEAM_WORKERS, os.cpu_count() or 1, len(to_read)))
+    match = _match_spin if settings.spin else _match_gap
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [
-            pool.submit(_match_gap, cut, wanted[cut.number - 1][1], video_path, fps, settings, should_cancel)
-            for cut in gap_cuts
+            pool.submit(
+                match, cut, wanted[cut.number - 1][1], wanted[cut.number - 1][2], video_path, fps, settings,
+                should_cancel,
+            )
+            for cut in to_read
         ]
         for future in as_completed(futures):
             future.result()
             done += 1
             if progress is not None:
-                progress(done, len(cuts), f"Matched {done - (len(cuts) - len(gap_cuts))} of {len(gap_cuts)} cuts...")
+                progress(done, len(cuts), f"Matched {done - (len(cuts) - len(to_read))} of {len(to_read)} cuts...")
+    _forget_dropped(plan)
     plan.cancelled = bool(should_cancel is not None and should_cancel())
     return plan
 
 
-def _match_gap(cut: Cut, kill: Event, video_path: str, fps: float, settings: CutSettings, should_cancel) -> Cut:
-    """One worker's job: open its own reader, wait out a reload after `kill` (the one before the gap) and find
-    the seam for the gap."""
+def _forget_dropped(plan: CutPlan) -> None:
+    """Takes out the cuts that turned out to have nothing to cut, and says why on their pair of kills."""
+    for pair in plan.pairs:
+        if pair.cut is not None and pair.cut.dropped_reason:
+            pair.reason, pair.cut = pair.cut.dropped_reason, None
+    plan.cuts = [cut for cut in plan.cuts if not cut.dropped_reason]
+    for number, cut in enumerate(plan.cuts, 1):
+        cut.number = number
+
+
+def _match_spin(
+    cut: Cut, kill: Optional[Event], next_kill: Optional[Event], video_path: str, fps: float, settings: CutSettings,
+    should_cancel,
+) -> Cut:
+    """CUT THE SCENE for one stretch. Leaving: only after the reload that follows `kill`, on the next good spin.
+    Coming back: `lead_min_seconds` before `next_kill`, earlier (up to `lead_max_seconds`) while shooting, on the best
+    spin. `kill` is None for the start of the recording and `next_kill` for its end."""
+    cut.spin = True
+    if should_cancel is not None and should_cancel():
+        return cut
+
+    def frames(seconds: float) -> int:
+        return int(round(seconds * fps))
+
+    capture = cv2.VideoCapture(video_path)
+    try:
+        if not capture.isOpened():
+            return cut
+        start = cut.removed_first
+        earliest = latest = None
+        if next_kill is not None:
+            kill_frame = frames(next_kill.timestamp_seconds)
+            earliest = max(0, kill_frame - frames(settings.lead_max_seconds))
+            latest = max(0, kill_frame - frames(settings.lead_min_seconds))
+
+        if kill is not None:                                        # 1. the reload
+            ended = frames(_event_end_seconds(kill))
+            until = ended + frames(SPIN_RELOAD_WAIT_SECONDS)
+            found = find_reload(
+                capture, fps, frames(kill.timestamp_seconds - RELOAD_LEAD_SECONDS),
+                until if latest is None else min(until, latest), not_before=ended, should_cancel=should_cancel,
+            )
+            if found is not None:
+                cut.reload_seconds = found / fps
+                start = max(start, found + frames(RELOAD_SETTLE_SECONDS))
+
+        if next_kill is None:                                       # the end: nothing to join on to
+            if (cut.removed_last - start + 1) / fps >= MIN_REMOVED_SECONDS:
+                cut.removed_first = start
+            else:
+                cut.dropped_reason = "your reload is right at the end of the recording"
+            return cut
+
+        lead = frames(LEAD_SECONDS)                                 # 2. where the next clip may start
+        into = measure_window(capture, earliest - lead, latest + lead, fps, should_cancel)
+        if into is None:
+            return cut
+        shots = [at for at in shot_frames(into) if earliest <= at <= latest + frames(1.0)]
+        if shots:
+            cut.shooting = True
+            latest = min(latest, max(shots[0] - frames(SHOT_MARGIN_SECONDS), earliest + frames(SHOT_MARGIN_SECONDS)))
+
+        screen = Cut(1, "gap", None, None, 0, latest - 1, fps)      # ... not on a death or spawn screen
+        _past_death_screen(
+            screen, next_kill, capture, fps,
+            replace(settings, keep_before_seconds=settings.lead_min_seconds, search_seconds=0.0), should_cancel,
+            look_seconds=SPIN_DEATH_LOOK_SECONDS,
+        )
+        if screen.skipped_death_seconds is not None:
+            cut.skipped_death_seconds, cut.shooting = screen.skipped_death_seconds, False
+            earliest = screen.removed_last + 1
+            latest = earliest + frames(0.3)                          # as soon as you are back, so the run-up is kept
+            into = measure_window(capture, earliest - lead, latest + lead, fps, should_cancel)
+            if into is None:
+                return cut
+
+        if (latest - start) / fps < MIN_REMOVED_SECONDS:
+            waited = "after your reload " if cut.reload_seconds is not None else ""
+            cut.dropped_reason = (f"{waited}there is nothing left to cut before the next clip starts "
+                                  f"({(kill_frame - latest) / fps:.0f} s before kill #{next_kill.event_number})")
+            return cut
+
+        if kill is None:                                            # the start: nothing to join on to
+            cut.removed_last = latest - 1
+            cut.lead_seconds = (kill_frame - latest) / fps
+            return cut
+
+        reserve = frames(SLIDE_RESERVE_SECONDS)                     # 3. the join
+        limit = max(earliest - reserve, (start + latest - reserve) // 2)      # the two sides never cross
+        out_last = max(start - 1, min(start + frames(NEXT_SPIN_SECONDS + 2.0), limit))
+        out = measure_window(capture, start - 1 - lead, out_last + lead, fps, should_cancel)
+        if out is None:
+            return cut
+        in_first = min(latest, max(earliest, out_last + 1 + reserve))
+        seam = choose_spin_seam(out, into, (start - 1, out_last), (in_first, latest))
+        if seam is None:
+            cut.removed_first, cut.removed_last = start, latest - 1
+        else:
+            cut.removed_first, cut.removed_last = seam.last_kept_frame + 1, seam.first_kept_frame - 1
+            cut.seam = seam
+        cut.lead_seconds = (kill_frame - cut.removed_last - 1) / fps
+    finally:
+        capture.release()
+    return cut
+
+
+def _match_gap(
+    cut: Cut, kill: Event, next_kill: Event, video_path: str, fps: float, settings: CutSettings, should_cancel,
+) -> Cut:
+    """One worker's job: open its own reader, wait out a reload after `kill` (the one before the gap), move past a
+    death screen before `next_kill` and find the seam for the gap."""
     if should_cancel is not None and should_cancel():
         return cut
     capture = cv2.VideoCapture(video_path)
@@ -297,6 +510,7 @@ def _match_gap(cut: Cut, kill: Event, video_path: str, fps: float, settings: Cut
         if capture.isOpened():
             if settings.after_reload:
                 _after_reload(cut, kill, capture, fps, settings, should_cancel)
+            _past_death_screen(cut, next_kill, capture, fps, settings, should_cancel)
             _with_seam(cut, capture, fps, settings, should_cancel)
     finally:
         capture.release()
@@ -322,6 +536,65 @@ def _after_reload(cut: Cut, kill: Event, capture, fps: float, settings: CutSetti
     return cut
 
 
+def _past_death_screen(
+    cut: Cut, next_kill: Event, capture, fps: float, settings: CutSettings, should_cancel,
+    look_seconds: float = DEATH_LOOK_SECONDS,
+) -> Cut:
+    """If the clip before `next_kill` would open on a death, downed or spawn screen (no ammo counter), the cut
+    carries on until you are back in: up to the search width further, so there is a turn to look for, but still
+    leaving some run-up to the kill and never past going down again. The cut only ever ends later, and is left alone
+    when the counter is never seen (another HUD, or a vehicle)."""
+    starts = cut.removed_last + 1
+    reach = int(round(look_seconds * fps))
+    until = int(round(next_kill.timestamp_seconds * fps))
+    run_up = int(round(min(RUN_UP_SECONDS, settings.keep_before_seconds) * fps))
+    room = int(round(settings.search_seconds * fps))
+    stride = max(1, int(round(fps / SAMPLE_HZ)))
+    first = max(0, starts - reach)
+    capture.set(cv2.CAP_PROP_POS_FRAMES, first)
+    back = last = None              # the first and the latest sighting of the counter since the screen
+    sightings = 0
+    for index in range(first, until + 1):
+        if should_cancel is not None and should_cancel():
+            return cut
+        if (index - first) % stride:
+            if not capture.grab():
+                break
+            continue
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            break
+        if sightings >= 2 and (index > min(back + room, until - run_up) or (index - last) / fps > DEATH_GAP_SECONDS):
+            break
+        if read_ammo(frame) is None:
+            if sightings < 2:
+                back, sightings = None, 0       # one reading alone can be a fluke on a death screen
+            continue
+        if index <= starts + reach:
+            return cut                          # you are playing where the clip starts
+        back = index if back is None else back
+        last, sightings = index, sightings + 1
+    if sightings < 2:
+        return cut
+    cut.skipped_death_seconds = (back - starts) / fps
+    cut.removed_last = max(back, min(last, until - run_up)) - 1
+    return cut
+
+
+def playing_start(video_path: str, fps: float, start_frame: int, kill: Event, settings: CutSettings) -> int:
+    """Where a clip that would start at `start_frame` should really start, so that it does not open on a death or
+    spawn screen: the same frame while you are playing there (or if the footage can't be read), later if not."""
+    capture = cv2.VideoCapture(video_path)
+    try:
+        if not capture.isOpened():
+            return start_frame
+        cut = Cut(1, "gap", None, None, 0, start_frame - 1, fps)
+        _past_death_screen(cut, kill, capture, fps, replace(settings, search_seconds=0.0), None)
+        return cut.removed_last + 1
+    finally:
+        capture.release()
+
+
 def _with_seam(cut: Cut, capture, fps: float, settings: CutSettings, should_cancel) -> Cut:
     """Slides the cut's two ends inwards (never outwards: the footage around the kills stays) to the
     best-matching pair of frames, if the stretch is long enough to leave room to slide."""
@@ -331,14 +604,13 @@ def _with_seam(cut: Cut, capture, fps: float, settings: CutSettings, should_canc
     first_try = min(int(round(settings.search_seconds * fps)), room)
     if first_try < int(round(0.5 * fps)):
         return cut
-    seam = find_seam(capture, fps, cut.removed_first, cut.removed_last, first_try, should_cancel)
-    # Not a convincing join (or none at all, e.g. the footage after the kill is a death screen)? Look wider
-    # before settling: a better join is worth keeping a few more seconds of footage.
+    # Without a strong turn that close (or any join at all, e.g. the footage after the kill is a death screen)
+    # it looks wider: a good turn is worth keeping a few more seconds of footage.
     wider = min(int(round(min(settings.search_seconds * WIDEN_FACTOR, MAX_SEARCH_SECONDS) * fps)), room)
-    if (seam is None or seam.quality < GOOD_ENOUGH_QUALITY) and wider > first_try * 1.2             and not (should_cancel is not None and should_cancel()):
-        second = find_seam(capture, fps, cut.removed_first, cut.removed_last, wider, should_cancel)
-        if second is not None and (seam is None or second.total_cost < seam.total_cost):
-            seam = second
+    seam = find_seam(
+        capture, fps, cut.removed_first, cut.removed_last, first_try, should_cancel,
+        wider_frames=wider if wider > first_try * 1.2 else 0,
+    )
     if seam is None:
         return cut
     cut.removed_first = seam.last_kept_frame + 1
@@ -358,7 +630,9 @@ def cut_list_rows(plan: CutPlan) -> List[dict]:
             "remove_from": format_seconds(cut.start_seconds), "remove_to": format_seconds(cut.end_seconds),
             "removed_seconds": round(cut.removed_seconds, 3),
             "first_removed_frame": cut.removed_first, "last_removed_frame": cut.removed_last,
-            "seam": cut.seam_text, "reload": cut.reload_text,
+            "seam": cut.seam_text, "reload": cut.reload_text, "death_screen": cut.death_text,
+            "next_clip": cut.lead_text,
+            "kills_apart_seconds": "" if cut.apart_seconds is None else round(cut.apart_seconds, 1),
         })
     return rows
 

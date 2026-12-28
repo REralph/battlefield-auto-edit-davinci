@@ -68,7 +68,7 @@ class VideoScrubber(ctk.CTkFrame):
             ).pack(side="left", padx=2)
 
         self.play_button = ctk.CTkButton(
-            controls, text="▶ PLAY", width=80, fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            controls, text="▶ PLAY", width=80, fg_color=colors["button"], hover_color=colors["button_hover"],
             command=self.toggle_play,
         )
         self.play_button.pack(side="left", padx=2)

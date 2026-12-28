@@ -9,7 +9,13 @@ next one, and chooses the cut points so the camera is doing the same thing on bo
 (turning left stays turning left -- see video/seam_finder.py). Nothing is changed in place: the result is
 a NEW timeline in DaVinci Resolve built from the footage that stays, and/or a cut list file.
 
+CUT THE SCENE is the second way to find the cuts, the player's own: leave after the reload on the next good spin, come
+back 10 to 15 seconds before the next kill on the best spin. Both fill the same review list.
+
     FIND DEAD AIR  ->  review the cuts (switch any off, look at the join, play it)  ->  CREATE CUT TIMELINE
+
+Every setting has its explanation written beside it (using the numbers as typed), and the review list has a row for
+every two kills: how far apart they are and how much is cut off between them, or why nothing is.
 
 Heavy work (reading footage around each gap, talking to Resolve) runs on worker threads and reports back
 through MainWindow.post_to_main(); widgets are only ever touched on the main thread.
@@ -31,15 +37,13 @@ from PIL import Image
 
 import ui.devtools as devtools
 from core import app_log
-from data.config import (
-    EDIT_KEEP_RANGE, EDIT_MIN_GAP_RANGE, EDIT_SEARCH_RANGE, save_config,
-)
+from data.config import EDIT_KEEP_RANGE, EDIT_MIN_GAP_RANGE, save_config
 from data.export import get_output_dir, output_dir_path
+from ui.help_mark import EyeMark
 from resolve.resolve_controller import (
     ResolveConnectionError, ResolveCutError, ResolveRenderError, create_cut_timeline, find_timeline_by_name,
     get_current_project, get_resolve, render_timeline_to_file,
 )
-from ui.help_mark import EyeMark
 from video.dead_air import (
     MIN_REMOVED_SECONDS, Cut, CutPlan, CutSettings, plan_cuts, read_seam_frames, write_cut_list,
 )
@@ -47,9 +51,8 @@ from video.video_probe import extract_frame
 
 MODE_LABELS = {"cut_only": "ONLY CUT", "delete": "CUT AND DELETE"}
 EXPLAIN_MODE = (
-    "ONLY CUT: DaVinci Resolve gets a copy of your recording split at every cut, like pressing Ctrl+B there, with the "
-    "quiet pieces coloured orange. Nothing is taken out -- you delete the ones you want (right-click > Ripple Delete "
-    "closes the gap). CUT AND DELETE: the quiet pieces are left out for you."
+    "ONLY CUT: Resolve gets your whole recording split at every cut (like Ctrl+B), quiet pieces coloured orange, and "
+    "you delete them (right-click > Ripple Delete closes the gap).\nCUT AND DELETE: the quiet pieces are left out for you."
 )
 STILL_WIDTH = 320
 STILL_HEIGHT = 180
@@ -121,12 +124,12 @@ class EditPage(ctk.CTkFrame):
         colors = self.colors
         if self.standalone:
             ctk.CTkLabel(
-                self, text="EDITING", font=("Segoe UI", 22, "bold"), text_color=colors["text_primary"]
+                self, text="DELETE DEAD AIR", font=("Segoe UI", 22, "bold"), text_color=colors["text_primary"]
             ).pack(anchor="w", padx=28, pady=(24, 0))
         devtools.page_label(self, self.app, colors, "EDIT")
         ctk.CTkLabel(
-            self, text="Cut the dead air between your kills and join the footage where the camera is doing the "
-            "same thing on both sides.", font=("Segoe UI", 12), text_color=colors["text_secondary"],
+            self, text="Cuts the dead air between your kills and joins the footage in the middle of a turn.",
+            text_color=colors["text_secondary"],
             wraplength=900, justify="left",
         ).pack(anchor="w", padx=28 if self.standalone else 0, pady=(0, 6))
 
@@ -151,29 +154,60 @@ class EditPage(ctk.CTkFrame):
         devtools.section_label(card, self.app, self.colors, ref_id, "EDIT", anchor=heading)
         return card
 
-    def _number_row(self, card, label: str, unit: str, ref_id: str, explain, initial: float) -> tk.StringVar:
-        holder = ctk.CTkFrame(card, fg_color="transparent", height=0)      # the eye opens its words under the row
-        holder.pack(fill="x", padx=20, pady=3)
-        row = ctk.CTkFrame(holder, fg_color="transparent")
-        row.pack(fill="x")
-        ctk.CTkLabel(row, text=label, width=230, anchor="w", text_color=self.colors["text_primary"]).pack(side="left")
+    def _setting(self, explain) -> ctk.CTkFrame:
+        """The next line of the settings table: returns the cell for its control (left). What `explain()` says is
+        written beside it on the right, always on show."""
+        line = len(self.explanations)
+        cell = ctk.CTkFrame(self.settings_table, fg_color="transparent")
+        cell.grid(row=line, column=0, sticky="w", pady=6)
+        words = ctk.CTkLabel(
+            self.settings_table, text="", font=("Segoe UI", 12), text_color=self.colors["text_secondary"],
+            justify="left", anchor="w", wraplength=380,
+        )
+        words.grid(row=line, column=1, sticky="ew", padx=(18, 0), pady=6)
+        self.explanations.append((words, explain))
+        self._control_cells.append(cell)
+        return cell
+
+    def _number_row(self, label: str, unit: str, ref_id: str, explain, initial: float) -> tk.StringVar:
+        cell = self._setting(explain)
+        ctk.CTkLabel(cell, text=label, width=240, anchor="w", text_color=self.colors["text_primary"]).pack(side="left")
         var = tk.StringVar(value=f"{initial:g}")
-        entry = ctk.CTkEntry(row, textvariable=var, width=80, justify="center")
+        entry = ctk.CTkEntry(cell, textvariable=var, width=70, justify="center")
         entry.pack(side="left")
-        ctk.CTkLabel(row, text=unit, text_color=self.colors["text_secondary"]).pack(side="left", padx=(8, 0))
-        eye = EyeMark(row, self.colors, explain, holder, wraplength=760)
-        eye.pack(side="left", padx=(10, 0))
-        self.eye_marks.append(eye)
-        var.trace_add("write", lambda *_: self._refresh_eyes())
-        devtools.field_label(row, self.app, self.colors, ref_id, lambda: var.get(), anchor=entry, side="inside")
+        ctk.CTkLabel(cell, text=unit, text_color=self.colors["text_secondary"]).pack(side="left", padx=(8, 0))
+        var.trace_add("write", lambda *_: self._refresh_explanations())
+        devtools.field_label(cell, self.app, self.colors, ref_id, lambda: var.get(), anchor=entry, side="inside")
         return var
 
-    # ---- what each number does, in very simple words, using the numbers as typed ----
-    def _refresh_eyes(self) -> None:
-        for eye in self.eye_marks:
-            if eye.is_open:
-                eye.refresh_text()
+    def _check_row(self, label: str, initial: bool, explain):
+        cell = self._setting(explain)
+        var = tk.BooleanVar(value=initial)
+        box = ctk.CTkCheckBox(cell, text=label, variable=var, text_color=self.colors["text_primary"])
+        box.pack(side="left")
+        var.trace_add("write", lambda *_: self._refresh_explanations())
+        return var, box, cell
 
+    def _refresh_explanations(self) -> None:
+        if not self._explanations_ready:
+            return                                         # still building: not every number exists yet
+        for words, explain in self.explanations:
+            words.configure(text=explain())
+
+    def _fit_explanations(self, _event=None) -> None:
+        """Wraps the explanations to the room left beside the controls, so a narrow window never cuts them off."""
+        controls = max((cell.winfo_reqwidth() for cell in self._control_cells), default=0)
+        room = self.settings_table.winfo_width() - controls
+        if room <= 1:
+            return
+        wrap = max(180, int(room / ctk.ScalingTracker.get_widget_scaling(self)) - 30)
+        if abs(wrap - self._wrap) < 8:
+            return
+        self._wrap = wrap
+        for words, _explain in self.explanations:
+            words.configure(wraplength=wrap)
+
+    # ---- what each setting does, in very simple words, using the numbers as typed ----
     @staticmethod
     def _typed(var) -> Optional[float]:
         try:
@@ -186,96 +220,181 @@ class EditPage(ctk.CTkFrame):
         gap, after, before = (self._typed(v) for v in (self.min_gap_var, self.keep_after_var, self.keep_before_var))
         if gap is None:
             return "Type a number of seconds."
-        text = (f"Two kills {gap:g} seconds apart or less: nothing is cut, you keep it all. "
-                f"More than {gap:g} seconds apart: the quiet part in the middle gets cut.")
+        text = (f"Kills {gap:g} seconds apart or closer stay together: nothing is cut between them. "
+                f"Only kills further apart than that get a cut.")
         if after is not None and before is not None and after + before + MIN_REMOVED_SECONDS > gap:
-            text += (f" But you also keep {after:g} s after a kill and {before:g} s before the next one, so two kills really "
-                     f"have to be more than about {after + before + MIN_REMOVED_SECONDS:.0f} seconds apart before anything is cut.")
+            text += (f" You also keep {after:g} s after a kill and {before:g} s before the next, so there is only something "
+                     f"to cut from about {after + before + MIN_REMOVED_SECONDS:.0f} seconds apart.")
         return text
 
     def _explain_keep_after(self) -> str:
         value = self._typed(self.keep_after_var)
         if value is None:
             return "Type a number of seconds."
-        return f"After a kill, the next {value:g} seconds stay in. A cut can only start after that."
+        return (f"At least {value:g} seconds after a kill always stay. Then I look for a turn the same way on both sides "
+                "and cut in the middle of it, so it looks like one turn.")
 
     def _explain_keep_before(self) -> str:
         value = self._typed(self.keep_before_var)
         if value is None:
             return "Type a number of seconds."
-        return f"The {value:g} seconds before the next kill stay in, so you see it coming. A cut always ends before that."
+        return (f"The {value:g} seconds before the next kill stay, so you see it coming. If you are on a death or spawn "
+                "screen then, the clip starts when you are back in.")
 
-    def _explain_search(self) -> str:
-        value = self._typed(self.search_var)
-        if value is None:
-            return "Type a number of seconds."
-        if value == 0:
-            return "0: the cut is made exactly at the times above. It does not look for a turn."
-        return (f"Each cut may move up to {value:g} seconds further into the quiet part, looking for a moment where you are "
-                "turning the same way on both sides -- best in the middle of a turn. Delete the quiet piece and the two "
-                "halves of the turn join up, so it looks like one movement. If nothing matches well, it looks a bit further.")
+    def _explain_trim_start(self) -> str:
+        before = self._typed(self.keep_before_var)
+        if not self.trim_start_var.get():
+            return "Off: everything before your first kill stays."
+        kept = "the seconds you keep before a kill" if before is None else f"the last {before:g} seconds"
+        return f"Cuts off the start of the recording, keeping {kept} before your first kill."
+
+    def _explain_trim_end(self) -> str:
+        after = self._typed(self.keep_after_var)
+        if not self.trim_end_var.get():
+            return "Off: everything after your last kill stays."
+        kept = "the seconds you keep after a kill" if after is None else f"{after:g} seconds"
+        return f"Cuts off the end of the recording, keeping {kept} after your last kill."
 
     def _explain_reload(self) -> str:
-        after = self._typed(self.keep_after_var)
-        kept = "your 'Keep after each kill' seconds" if after is None else f"{after:g} seconds after a kill"
-        return ("The app watches your ammo numbers after each kill. When rounds leave the small number and appear in the big "
-                "one, that is a reload: the cut waits until it is done, then looks for a turn. "
-                f"It still keeps at least {kept}. No reload seen (or you are in a vehicle): it cuts as usual.")
+        if not self.after_reload_var.get():
+            return "Off: a reload makes no difference to where the cut goes."
+        return ("If you reload after a kill (seen from your ammo numbers), the cut waits until the reload is done, "
+                "then looks for the turn.")
+
+    # ---- CUT THE SCENE, said the way the player said it ----
+    def _explain_spin(self) -> str:
+        low, high = (self._typed(v) for v in (self.lead_min_var, self.lead_max_var))
+        if low is None or high is None:
+            return "Type a number of seconds."
+        return ("1.  You get a kill.\n"
+                "2.  I wait until you reload your gun.\n"
+                "3.  On your next good spin, I cut.\n"
+                "4.  The boring part is gone.\n"
+                f"5.  I come back {low:g} seconds before your next kill. Still shooting then? I come back earlier, up to "
+                f"{max(low, high):g} seconds before.\n"
+                "6.  I join on your best spin, turning the same way.")
+
+    def _more_about_spin(self) -> str:
+        after, gap = self._typed(self.keep_after_var), self._typed(self.min_gap_var)
+        wait = "" if after is None else f" (at least {after:g} s after the kill)"
+        close = "" if gap is None else f"\n\nKills {gap:g} s apart or closer are never cut apart."
+        return (f"No reload (you died, or did not need one)? I still cut{wait}.\n\n"
+                "No spin the same way on both sides? I take the closest match, and the cut below says so. Watch that one.\n\n"
+                "You were dead or spawning? I come back when you are playing again, even if that is later.\n\n"
+                "Shooting means your own gun: your ammo number going down. I do not listen to the sound."
+                f"{close}\n\n"
+                "\"Keep before the next kill\" and the reload box above are for FIND DEAD AIR only.")
+
+    def _build_spin_section(self, card) -> None:
+        colors, config = self.colors, self.app.config
+        ctk.CTkFrame(card, fg_color=colors["border"], height=1).pack(fill="x", padx=20, pady=(12, 10))
+        heading = ctk.CTkLabel(
+            card, text="OR CUT THE SCENE YOUR WAY", font=("Segoe UI", 14, "bold"), text_color=colors["text_primary"],
+        )
+        heading.pack(anchor="w", padx=20, pady=(0, 6))
+        self.spin_table = ctk.CTkFrame(card, fg_color="transparent")
+        self.spin_table.pack(fill="x", padx=20)
+        self.spin_table.grid_columnconfigure(1, weight=1)
+        left = self.spin_controls = ctk.CTkFrame(self.spin_table, fg_color="transparent")
+        left.grid(row=0, column=0, sticky="nw")
+        right = ctk.CTkFrame(self.spin_table, fg_color="transparent")
+        right.grid(row=0, column=1, sticky="new", padx=(18, 0))
+
+        numbers = ctk.CTkFrame(left, fg_color="transparent")
+        numbers.pack(anchor="w", pady=(0, 10))
+        self.lead_min_var = tk.StringVar(value=f"{config.edit_lead_min_seconds:g}")
+        self.lead_max_var = tk.StringVar(value=f"{config.edit_lead_max_seconds:g}")
+        for words, var, ref_id in (
+            ("Come back", self.lead_min_var, "EDIT_LEAD_MIN"), ("to", self.lead_max_var, "EDIT_LEAD_MAX"),
+        ):
+            ctk.CTkLabel(numbers, text=words, text_color=colors["text_primary"]).pack(side="left", padx=(0, 8))
+            entry = ctk.CTkEntry(numbers, textvariable=var, width=52, justify="center")
+            entry.pack(side="left", padx=(0, 8))
+            devtools.field_label(
+                numbers, self.app, colors, ref_id, lambda v=var: v.get(), anchor=entry, side="inside",
+            )
+        ctk.CTkLabel(numbers, text="s before the kill", text_color=colors["text_primary"]).pack(side="left")
+        self.spin_btn = devtools.dev_button(
+            left, self.app, colors, "CUT_THE_SCENE", "EDIT", "DEAD_AIR_SETTINGS",
+            text="CUT THE SCENE", fg_color=colors["button"], hover_color=colors["button_hover"],
+            font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=lambda: self._on_find(spin=True),
+            pack_opts={"anchor": "w"},
+        )
+
+        self.spin_words = ctk.CTkLabel(
+            right, text="", font=("Segoe UI", 13), text_color=colors["text_primary"], justify="left", anchor="w",
+            wraplength=380,
+        )
+        self.spin_words.pack(fill="x", anchor="w")
+        more = ctk.CTkFrame(right, fg_color="transparent")
+        more.pack(anchor="w", pady=(6, 0))
+        self.spin_eye = EyeMark(more, colors, self._more_about_spin, right, wraplength=380)
+        self.spin_eye.pack(side="left")
+        ctk.CTkLabel(
+            more, text="More information", font=("Segoe UI", 12), text_color=colors["text_secondary"],
+        ).pack(side="left", padx=(8, 0))
+        for var in (self.lead_min_var, self.lead_max_var, self.keep_after_var, self.min_gap_var):
+            var.trace_add("write", lambda *_: self._refresh_spin_words())
+        self._refresh_spin_words()
+        self.spin_table.bind("<Configure>", self._fit_spin_words)
+
+    def _refresh_spin_words(self) -> None:
+        self.spin_words.configure(text=self._explain_spin())
+        self.spin_eye.refresh_text()
+
+    def _fit_spin_words(self, _event=None) -> None:
+        room = self.spin_table.winfo_width() - self.spin_controls.winfo_reqwidth()
+        if room <= 1:
+            return
+        wrap = max(180, int(room / ctk.ScalingTracker.get_widget_scaling(self)) - 30)
+        if abs(wrap - int(self.spin_words.cget("wraplength"))) < 8:
+            return
+        self.spin_words.configure(wraplength=wrap)
+        self.spin_eye.explanation.configure(wraplength=wrap)
 
     def _build_settings_card(self) -> None:
         colors, config = self.colors, self.app.config
         card = self._card("DEAD AIR", "DEAD_AIR_SETTINGS")
-        self.eye_marks: List[EyeMark] = []
+        self.explanations: list = []                 # (label beside a setting, the function that words it)
+        self._control_cells: list = []
+        self._explanations_ready = False
+        self._wrap = 380
+        self.settings_table = ctk.CTkFrame(card, fg_color="transparent")
+        self.settings_table.pack(fill="x", padx=20)
+        self.settings_table.grid_columnconfigure(1, weight=1)
+
         self.min_gap_var = self._number_row(
-            card, "Cut when kills are further apart than", "seconds", "EDIT_MIN_GAP",
+            "Cut when kills are further apart than", "seconds", "EDIT_MIN_GAP",
             self._explain_min_gap, config.edit_min_gap_seconds,
         )
         self.keep_after_var = self._number_row(
-            card, "Keep after each kill", "seconds", "EDIT_KEEP_AFTER", self._explain_keep_after, config.edit_keep_after_seconds,
+            "Keep after each kill", "seconds", "EDIT_KEEP_AFTER", self._explain_keep_after, config.edit_keep_after_seconds,
         )
         self.keep_before_var = self._number_row(
-            card, "Keep before the next kill", "seconds", "EDIT_KEEP_BEFORE", self._explain_keep_before, config.edit_keep_before_seconds,
+            "Keep before the next kill", "seconds", "EDIT_KEEP_BEFORE", self._explain_keep_before, config.edit_keep_before_seconds,
         )
-        self.search_var = self._number_row(
-            card, "Look for a matching moment within", "seconds", "EDIT_SEARCH", self._explain_search, config.edit_search_seconds,
+        self.trim_start_var, _box, _cell = self._check_row(
+            "Also trim before the first kill", config.edit_trim_start, self._explain_trim_start,
         )
-
-        checks = ctk.CTkFrame(card, fg_color="transparent")
-        checks.pack(fill="x", padx=20, pady=(6, 0))
-        self.trim_start_var = tk.BooleanVar(value=config.edit_trim_start)
-        self.trim_end_var = tk.BooleanVar(value=config.edit_trim_end)
-        ctk.CTkCheckBox(
-            checks, text="Also trim before the first kill", variable=self.trim_start_var,
-            text_color=colors["text_primary"],
-        ).pack(side="left")
-        ctk.CTkCheckBox(
-            checks, text="Also trim after the last kill", variable=self.trim_end_var,
-            text_color=colors["text_primary"],
-        ).pack(side="left", padx=(24, 0))
-
-        reload_holder = ctk.CTkFrame(card, fg_color="transparent", height=0)
-        reload_holder.pack(fill="x", padx=20, pady=(8, 0))
-        reload_row = ctk.CTkFrame(reload_holder, fg_color="transparent")
-        reload_row.pack(fill="x")
-        self.after_reload_var = tk.BooleanVar(value=config.edit_after_reload)
-        reload_box = ctk.CTkCheckBox(
-            reload_row, text="Wait for my reload before cutting", variable=self.after_reload_var,
-            text_color=colors["text_primary"],
+        self.trim_end_var, _box, _cell = self._check_row(
+            "Also trim after the last kill", config.edit_trim_end, self._explain_trim_end,
         )
-        reload_box.pack(side="left")
-        self.reload_eye = EyeMark(reload_row, colors, self._explain_reload, reload_holder, wraplength=760)
-        self.reload_eye.pack(side="left", padx=(10, 0))
-        self.eye_marks.append(self.reload_eye)
+        self.after_reload_var, reload_box, reload_cell = self._check_row(
+            "Wait for my reload before cutting", config.edit_after_reload, self._explain_reload,
+        )
         devtools.field_label(
-            reload_row, self.app, colors, "EDIT_AFTER_RELOAD", lambda: "on" if self.after_reload_var.get() else "off",
-            anchor=self.reload_eye, side="right",
+            reload_cell, self.app, colors, "EDIT_AFTER_RELOAD", lambda: "on" if self.after_reload_var.get() else "off",
+            anchor=reload_box, side="inside",
         )
+        self._explanations_ready = True
+        self._refresh_explanations()
+        self.settings_table.bind("<Configure>", self._fit_explanations)
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=20, pady=(14, 4))
         self.find_btn = devtools.dev_button(
             buttons, self.app, colors, "FIND_DEAD_AIR", "EDIT", "DEAD_AIR_SETTINGS",
-            text="FIND DEAD AIR", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="FIND DEAD AIR", fg_color=colors["button"], hover_color=colors["button_hover"],
             font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_find,
             pack_opts={"side": "left"},
         )
@@ -283,13 +402,16 @@ class EditPage(ctk.CTkFrame):
             buttons, text="CANCEL", fg_color=colors["panel_alt"], hover_color=colors["danger"],
             text_color=colors["text_primary"], height=34, width=90, command=self._cancel.set,
         )
+        status_box = ctk.CTkFrame(card, fg_color="transparent")
+        status_box.pack(fill="x", padx=20)
         self.status_label = ctk.CTkLabel(
-            card, text="", text_color=colors["text_secondary"], justify="left", anchor="w", wraplength=900,
+            status_box, text="", text_color=colors["text_secondary"], justify="left", anchor="w", wraplength=900,
         )
-        self.status_label.pack(fill="x", padx=20, pady=(2, 0))
-        self.progress = ctk.CTkProgressBar(card, progress_color=colors["accent"])
+        self.status_label.pack(fill="x", pady=(2, 0))
+        self.progress = ctk.CTkProgressBar(status_box, progress_color=colors["accent"])
         self.progress.set(0)
-        ctk.CTkFrame(card, fg_color="transparent", height=10).pack()
+        self._build_spin_section(card)
+        ctk.CTkFrame(card, fg_color="transparent", height=14).pack()
 
     def _build_plan_card(self) -> None:
         colors = self.colors
@@ -324,7 +446,7 @@ class EditPage(ctk.CTkFrame):
         accept_row.pack(fill="x", padx=20, pady=(0, 14))
         self.accept_btn = devtools.dev_button(
             accept_row, self.app, colors, "ACCEPT_CUTS", "EDIT", "CUT_PLAN",
-            text="ACCEPT THESE CUTS", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="ACCEPT THESE CUTS", fg_color=colors["button"], hover_color=colors["button_hover"],
             font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_accept,
             pack_opts={"side": "left"},
         )
@@ -336,22 +458,23 @@ class EditPage(ctk.CTkFrame):
     def _build_create_card(self) -> None:
         colors = self.colors
         card = self._card("CREATE THE EDIT", "CREATE_EDIT")
-        mode_holder = ctk.CTkFrame(card, fg_color="transparent", height=0)
-        mode_holder.pack(fill="x", padx=20, pady=(0, 6))
-        mode_row = ctk.CTkFrame(mode_holder, fg_color="transparent")
-        mode_row.pack(fill="x")
+        mode_row = ctk.CTkFrame(card, fg_color="transparent")
+        mode_row.pack(fill="x", padx=20, pady=(0, 8))
         ctk.CTkLabel(mode_row, text="The quiet pieces", width=130, anchor="w", text_color=colors["text_primary"]).pack(side="left")
         self.mode_buttons = ctk.CTkSegmentedButton(
             mode_row, values=list(MODE_LABELS.values()), command=self._on_mode_changed, height=34, font=("Segoe UI", 12, "bold"),
-            selected_color=colors["accent"], selected_hover_color=colors["accent_hover"],
+            selected_color=colors["button_lit"], selected_hover_color=colors["button_hover"],
             unselected_color=colors["panel_alt"], unselected_hover_color=colors["border"], text_color=colors["text_primary"],
         )
         self.mode_buttons.pack(side="left")
         self.mode_buttons.set(MODE_LABELS[self.app.config.edit_mode])
-        self.mode_eye = EyeMark(mode_row, colors, EXPLAIN_MODE, mode_holder, wraplength=760)
-        self.mode_eye.pack(side="left", padx=(10, 0))
+        self.mode_explanation = ctk.CTkLabel(
+            mode_row, text=EXPLAIN_MODE, font=("Segoe UI", 12), text_color=colors["text_secondary"],
+            justify="left", anchor="w", wraplength=440,
+        )
+        self.mode_explanation.pack(side="left", fill="x", expand=True, padx=(18, 0))
         devtools.field_label(
-            mode_row, self.app, colors, "EDIT_MODE", lambda: self.mode_buttons.get(), anchor=self.mode_buttons, side="right",
+            mode_row, self.app, colors, "EDIT_MODE", lambda: self.mode_buttons.get(), anchor=self.mode_buttons, side="inside",
         )
         self.create_note = ctk.CTkLabel(
             card, text="", text_color=colors["text_secondary"], font=("Segoe UI", 11), wraplength=900, justify="left", anchor="w",
@@ -381,13 +504,13 @@ class EditPage(ctk.CTkFrame):
         buttons.pack(fill="x", padx=20, pady=(10, 4))
         self.create_btn = devtools.dev_button(
             buttons, self.app, colors, "CREATE_CUT_TIMELINE", "EDIT", "CREATE_EDIT",
-            text="CREATE CUT TIMELINE IN RESOLVE", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="CREATE CUT TIMELINE IN RESOLVE", fg_color=colors["button"], hover_color=colors["button_hover"],
             font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_create,
             pack_opts={"side": "left"},
         )
         self.render_btn = devtools.dev_button(
             buttons, self.app, colors, "RENDER_VIDEO_FILE", "EDIT", "CREATE_EDIT",
-            text="RENDER VIDEO FILE", fg_color=colors["accent"], hover_color=colors["accent_hover"],
+            text="RENDER VIDEO FILE", fg_color=colors["button"], hover_color=colors["button_hover"],
             font=("Segoe UI", 13, "bold"), height=34, corner_radius=8, command=self._on_render,
             pack_opts={"side": "left", "padx": 10},
         )
@@ -437,12 +560,10 @@ class EditPage(ctk.CTkFrame):
         self.create_btn.configure(text="CREATE SPLIT TIMELINE IN RESOLVE" if cut_only else "CREATE CUT TIMELINE IN RESOLVE")
         added = " If the recording is not in Resolve's Media Pool yet, it is added for you."
         self.create_note.configure(text=(
-            "Your timeline and your recording are never changed. A new timeline is made from your whole recording, split "
-            "at every cut (like Ctrl+B) with the quiet pieces coloured orange, for you to delete. Unlocks once you accept "
-            "the cuts above." + added if cut_only else
-            "Your timeline and your recording are never changed. The cut is built as a separate, new timeline in DaVinci "
-            "Resolve (picture and sound together) without the quiet pieces; RENDER VIDEO FILE then renders it to a video "
-            "file through Resolve (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above." + added
+            "Your own timeline and recording are never changed: a new timeline is made. Unlocks once you accept the cuts "
+            "above." + added if cut_only else
+            "Your own timeline and recording are never changed: a new timeline is made, and RENDER VIDEO FILE can turn it "
+            "into a video (MP4 / H.264 where Resolve offers it). Both unlock once you accept the cuts above." + added
         ))
 
     # ------------------------------------------------------------------
@@ -490,6 +611,7 @@ class EditPage(ctk.CTkFrame):
                 self._set_status(f"{len(app.events)} kill(s) ready. Press FIND DEAD AIR.", secondary)
         can_find = app.session.is_loaded and bool(app.events) and not self._finding and not app.analysis_running
         self.find_btn.configure(state="normal" if can_find else "disabled")
+        self.spin_btn.configure(state="normal" if can_find else "disabled")
         self._sync_render_dir()
         ready = self._plan_is_current() and bool(self.plan.active_cuts) and not self._finding   # nothing to do without a cut
         idle = not self._creating and not self._rendering
@@ -539,10 +661,11 @@ class EditPage(ctk.CTkFrame):
         """The fields as a CutSettings, clamped to their ranges (and the entries rewritten to show the clamped
         value). None, with a message, if a field isn't a number."""
         fields = (
-            ("Cut gaps longer than", self.min_gap_var, EDIT_MIN_GAP_RANGE),
+            ("Cut when kills are further apart than", self.min_gap_var, EDIT_MIN_GAP_RANGE),
             ("Keep after each kill", self.keep_after_var, EDIT_KEEP_RANGE),
             ("Keep before the next kill", self.keep_before_var, EDIT_KEEP_RANGE),
-            ("Look for a matching moment within", self.search_var, EDIT_SEARCH_RANGE),
+            ("Come back ... before the kill (first number)", self.lead_min_var, EDIT_KEEP_RANGE),
+            ("Come back ... before the kill (second number)", self.lead_max_var, EDIT_KEEP_RANGE),
         )
         values = []
         for label, var, (low, high) in fields:
@@ -556,19 +679,25 @@ class EditPage(ctk.CTkFrame):
             value = min(max(value, low), high)
             var.set(f"{value:g}")
             values.append(value)
+        if values[4] < values[3]:                         # "15 to 10" means the same as "15 to 15"
+            values[4] = values[3]
+            self.lead_max_var.set(f"{values[4]:g}")
         return CutSettings(
+            lead_min_seconds=values[3], lead_max_seconds=values[4],
             min_gap_seconds=values[0], keep_after_seconds=values[1], keep_before_seconds=values[2],
-            search_seconds=values[3], trim_start=self.trim_start_var.get(), trim_end=self.trim_end_var.get(),
+            search_seconds=self.app.config.edit_search_seconds,
+            trim_start=self.trim_start_var.get(), trim_end=self.trim_end_var.get(),
             after_reload=self.after_reload_var.get(),
         )
 
-    def _on_find(self) -> None:
+    def _on_find(self, spin: bool = False) -> None:
         app = self.app
         if self._finding or not app.session.is_loaded or not app.events or app.analysis_running:
             return
         settings = self._read_settings()
         if settings is None:
             return
+        settings.spin = spin
         settings.store_in(app.config)
         try:
             save_config(app.config)
@@ -580,9 +709,10 @@ class EditPage(ctk.CTkFrame):
         self._cancel.clear()
         self.find_btn.configure(state="disabled")
         self.cancel_btn.pack(side="left", padx=10)
-        self.progress.pack(fill="x", padx=20, pady=(6, 0))
+        self.progress.pack(fill="x", pady=(6, 0))
         self.progress.set(0)
-        self._set_status("Looking for dead air...", self.colors["accent"], True)
+        self.spin_btn.configure(state="disabled")
+        self._set_status("Cutting the scene your way..." if spin else "Looking for dead air...", self.colors["accent"], True)
 
         events = list(app.events)                         # copied here: the worker never sees a list the UI may edit
         metadata = app.metadata
@@ -629,16 +759,20 @@ class EditPage(ctk.CTkFrame):
         app_log.event(
             "edit.plan", cuts=len(plan.cuts), gaps=sum(1 for c in plan.cuts if c.kind == "gap"),
             removed_seconds=round(plan.removed_seconds), original_seconds=round(plan.original_seconds),
-            reloads=sum(1 for c in plan.cuts if c.reload_seconds is not None),
+            reloads=sum(1 for c in plan.cuts if c.reload_seconds is not None), spin=plan.settings.spin,
+            on_a_spin=sum(1 for c in plan.cuts if c.seam is not None and (c.seam.turn or c.seam.out_spin)),
         )
         if not plan.cuts:
             self._set_status(
-                f"No dead air to cut: no gap between kills is longer than {plan.settings.min_gap_seconds:g} s.",
-                self.colors["text_secondary"], True,
+                "No dead air to cut. The list below says why for each pair of kills.", self.colors["text_secondary"], True,
             )
         else:
             reloads = sum(1 for c in plan.cuts if c.reload_seconds is not None)
             seen = f" A reload was seen before {reloads} of them." if reloads else ""
+            if plan.settings.spin:
+                joins = [c for c in plan.cuts if c.kind == "gap"]
+                spins = sum(1 for c in joins if c.seam is not None and (c.seam.turn or c.seam.out_spin))
+                seen += f" {spins} of {len(joins)} join(s) leave on one of your spins." if joins else ""
             self._set_status(
                 f"Finished -- {len(plan.cuts)} cut(s) found.{seen} Review them below, then create the edit.",
                 self.colors["success"], True,
@@ -655,11 +789,17 @@ class EditPage(ctk.CTkFrame):
         self._row_frames.clear()
         self._enabled_vars.clear()
         plan = self.plan
-        if plan is None or not plan.cuts:
+        if plan is None:
             self.summary_label.configure(text="")
             return
-        for cut in plan.cuts:
-            self._build_row(cut)
+        for kind, entry in plan.review_rows():
+            if kind == "cut":
+                self._build_row(entry)
+            else:
+                self._build_kept_row(entry)
+        if not plan.cuts:
+            self.summary_label.configure(text="")
+            return
         self._update_summary()
         first_gap = next((c for c in plan.cuts if c.kind == "gap"), plan.cuts[0])
         self._select(first_gap)
@@ -677,21 +817,34 @@ class EditPage(ctk.CTkFrame):
         text = ctk.CTkFrame(row, fg_color="transparent")
         text.pack(side="left", fill="x", expand=True, padx=(4, 12), pady=6)
         title = ctk.CTkLabel(
-            text, text=f"Cut {cut.number} · {cut.title}", font=("Segoe UI", 13, "bold"),
-            text_color=colors["text_primary"], anchor="w",
+            text, text=f"Cut {cut.number}  ·  {cut.row_title}  ·  cut off {clock(cut.removed_seconds)}",
+            font=("Segoe UI", 13, "bold"), text_color=colors["text_primary"], anchor="w",
         )
         title.pack(fill="x")
+        reload = "" if cut.reload_seconds is None else f"   ·   reload seen at {clock(cut.reload_seconds)}"
+        if cut.spin and cut.after_event is not None and cut.reload_seconds is None:
+            reload = "   ·   no reload seen"
+        coming_back = cut.lead_text or cut.death_text
         detail = ctk.CTkLabel(
-            text,
-            text=f"removes {clock(cut.removed_seconds)}  ({clock(cut.start_seconds)} → {clock(cut.end_seconds)})"
-            f"   ·   {cut.seam_text}"
-            + ("" if cut.reload_seconds is None else f"   ·   reload seen at {clock(cut.reload_seconds)}"),
+            text, justify="left",
+            text=f"from {clock(cut.start_seconds)} to {clock(cut.end_seconds)}"
+            f"   ·   {cut.seam_text}{reload}"
+            + (f"\n{coming_back}" if coming_back else ""),
             font=("Segoe UI", 11), text_color=colors["text_secondary"], anchor="w",
         )
         detail.pack(fill="x")
         for widget in (row, text, title, detail):
             widget.bind("<Button-1>", lambda event, c=cut: self._select(c))
         self._row_frames[cut.number] = row
+
+    def _build_kept_row(self, pair) -> None:
+        """Two kills with nothing cut between them: how far apart they are, and why."""
+        ctk.CTkLabel(
+            self.rows_frame,
+            text=f"Kill #{pair.after_event} → kill #{pair.before_event}  ·  {pair.apart_seconds:.0f} s apart  ·  "
+            f"nothing cut: {pair.reason}",
+            font=("Segoe UI", 11), text_color=self.colors["text_secondary"], anchor="w", justify="left",
+        ).pack(fill="x", padx=48, pady=1)
 
     def _on_accept(self) -> None:
         if self._creating or self._rendering or not self._plan_is_current() or not self.plan.active_cuts:
@@ -716,15 +869,16 @@ class EditPage(ctk.CTkFrame):
             return
         removed, original, new = plan.removed_seconds, plan.original_seconds, plan.new_seconds
         percent = round(100 * removed / original) if original else 0
+        way = "Your way  ·  " if plan.settings.spin else ""
         if self._cut_only():
             quiet = sum(1 for _a, _b, is_quiet in plan.split_segments() if is_quiet)
             self.summary_label.configure(
-                text=f"{len(active)} cut(s)  ·  {quiet} quiet piece(s) split off for you to delete ({clock(removed)})  ·  "
+                text=f"{way}{len(active)} cut(s)  ·  {quiet} quiet piece(s) split off for you to delete ({clock(removed)})  ·  "
                 f"delete them all and it is {clock(new)} long ({percent}% shorter)"
             )
             return
         self.summary_label.configure(
-            text=f"{len(active)} cut(s)  ·  removing {clock(removed)} of {clock(original)}  →  new length "
+            text=f"{way}{len(active)} cut(s)  ·  removing {clock(removed)} of {clock(original)}  →  new length "
             f"{clock(new)}  ({percent}% shorter)"
         )
 
@@ -883,6 +1037,16 @@ class EditPage(ctk.CTkFrame):
         if error is None and segments:
             self._built_segments, self._built_name = tuple(tuple(s) for s in segments), result.timeline_name
         self._hide_show_folder()
+        if error is None:
+            app_log.event(
+                "edit.timeline", split=split, planned_pieces=result.expected_clips, placed_pieces=result.placed_clips,
+                planned_frames=result.expected_frames, placed_frames=result.placed_frames,
+            )
+            if not (result.verified or result.off_by_about_one_frame_per_clip or result.verification_error):
+                app_log.error(
+                    f"EDIT: Resolve built {result.placed_clips} of {result.expected_clips} pieces "
+                    f"({result.placed_frames} of {result.expected_frames} frames)"
+                )
         if error is not None:
             app_log.error(f"EDIT: could not create the timeline: {error}")
             self.result_label.configure(text=f"Could not create the timeline: {error}", text_color=colors["danger"])

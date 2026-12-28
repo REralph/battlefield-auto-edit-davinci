@@ -16,7 +16,7 @@ from data.detection import Event
 from tests import helpers
 from video import dead_air, reload_finder
 from video.dead_air import Cut, CutSettings, cut_list_rows, plan_cuts
-from video.reload_finder import AMMO_AREA, CELL, ReloadTracker, find_reload, read_ammo
+from video.reload_finder import AMMO_AREA, CELL, ReloadTracker, find_reload, read_ammo, read_vehicle_ammo
 
 FPS = 10.0
 SIZE = (1280, 720)
@@ -36,14 +36,17 @@ def _write(draw, text, height, left=None, right=None, top=0, shade=255):
         x += draw.textlength(character, font=font)
 
 
-def hud_frame(gun, reserve, size=SIZE, background=(40, 30, 30)):
-    """A picture with the ammo counter reading `gun` | `reserve` in its corner (None: not shown)."""
+def hud_frame(gun, reserve, size=SIZE, background=(40, 30, 30), vehicle=None):
+    """A picture with the ammo counter reading `gun` | `reserve` in its corner (None: not shown), or, with
+    `vehicle`, the tank's single number further to the right."""
     cell = Image.new("RGB", CELL, background)
     draw = ImageDraw.Draw(cell)
     if gun is not None:
         _write(draw, str(gun), 37, right=70, top=24)
     if reserve is not None:
         _write(draw, str(reserve), 17, left=93, top=34, shade=160)
+    if vehicle is not None:
+        _write(draw, str(vehicle), 37, right=150, top=24)
     width, height = size
     x0, y0, x1, y1 = AMMO_AREA
     left, top, right, bottom = int(width * x0), int(height * y0), int(width * x1), int(height * y1)
@@ -80,6 +83,14 @@ class ReadingTheCounter(unittest.TestCase):
 
     def test_without_a_reserve_figure_only_the_gun_is_known(self):
         self.assertEqual(read_ammo(hud_frame(27, None)), (27, None))
+
+    def test_the_tank_counter_is_read_where_the_infantry_one_is_not(self):
+        for number in (8, 31, 32, 433):
+            self.assertEqual(read_vehicle_ammo(hud_frame(None, None, vehicle=number)), number)
+        for numbers in ((31, 104), (28, None), (1, 2)):
+            self.assertIsNone(read_vehicle_ammo(hud_frame(*numbers)), "the infantry counter is not a tank's")
+        self.assertIsNone(read_vehicle_ammo(hud_frame(None, None)))
+        self.assertIsNone(read_vehicle_ammo(hud_frame(None, 104)), "the small reserve figure is not a tank's number")
 
     def test_a_picture_with_no_counter_reads_as_nothing(self):
         self.assertIsNone(read_ammo(hud_frame(None, None)))

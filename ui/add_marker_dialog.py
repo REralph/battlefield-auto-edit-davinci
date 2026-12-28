@@ -44,7 +44,7 @@ class AddMarkerDialog(ctk.CTkToplevel):
         self.error_label.pack(padx=16, pady=(8, 0), anchor="w")
 
         ctk.CTkButton(
-            self, text="Add", fg_color=colors["accent"], hover_color=colors["accent_hover"], command=self._confirm
+            self, text="Add", fg_color=colors["button"], hover_color=colors["button_hover"], command=self._confirm
         ).pack(pady=(10, 20))
 
     def _confirm(self) -> None:

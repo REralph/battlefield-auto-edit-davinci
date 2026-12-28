@@ -29,11 +29,11 @@ class BookmarkPageCase(UiTestCase):
 
 
 class PageLayout(BookmarkPageCase):
-    def test_the_rows_run_start_then_kills_then_send_then_setup_then_settings(self):
+    def test_the_rows_run_setup_then_start_then_kills_then_send_then_settings(self):
         analyse, resolve = self.page.analyse_section, self.page.resolve_section
         order = [
-            analyse.progress_panel.winfo_rooty(), analyse.kills_panel.winfo_rooty(), resolve.send_markers_frame.winfo_rooty(),
-            self.page.skull_setup.winfo_rooty(), self.panel.winfo_rooty(),
+            self.page.skull_setup.winfo_rooty(), analyse.progress_panel.winfo_rooty(), analyse.kills_panel.winfo_rooty(),
+            resolve.send_markers_frame.winfo_rooty(), self.panel.winfo_rooty(),
         ]
         self.assertEqual(order, sorted(order))
         self.assertEqual(len(set(order)), 5)

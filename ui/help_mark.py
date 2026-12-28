@@ -23,7 +23,7 @@ class HelpMark(ctk.CTkButton):
         self.colors = colors
         super().__init__(
             parent, text="!", width=22, height=22, corner_radius=11, font=("Segoe UI", 12, "bold"),
-            fg_color=colors["accent_dim"], hover_color=colors["accent"], text_color=colors["text_primary"],
+            fg_color=colors["accent_dim"], hover_color=colors["button_hover"], text_color=colors["text_primary"],
             command=self.toggle, **kwargs,
         )
         self.explanation = ctk.CTkLabel(
@@ -41,7 +41,7 @@ class HelpMark(ctk.CTkButton):
             self.explanation.pack(fill="x", anchor="w", pady=(2, 8))
         else:
             self.explanation.pack_forget()
-        self.configure(fg_color=self.colors["accent"] if opened else self.colors["accent_dim"])
+        self.configure(fg_color=self.colors["button_lit"] if opened else self.colors["accent_dim"])
 
 
 def _eye_picture() -> ctk.CTkImage:
